@@ -113,6 +113,7 @@ enum class CallSitePlanKind : uint8_t {
     VirtualDevirtDirect,
     IndirectDevirtInline,
     IndirectDevirtDirect,
+    IndirectDevirtFastSys,
 };
 
 struct CallSitePlan {

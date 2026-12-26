@@ -229,18 +229,30 @@ void AnalyzeSimdWindows(const bc::DecodedFunction& decoded,
                 if (lane == 0) {
                     firstDst = dst;
                     firstRight = rhs;
-                    step = -elemDwords;
-                } else if (dst != firstDst - static_cast<int32_t>(lane) * elemDwords ||
-                           rhs != firstRight - static_cast<int32_t>(lane) * elemDwords) {
-                    return false;
+                } else {
+                    const int32_t diffDst = dst - firstDst;
+                    const int32_t diffRhs = rhs - firstRight;
+                    if (lane == 1) {
+                        if ((diffDst != elemDwords && diffDst != -elemDwords) || diffRhs != diffDst) {
+                            return false;
+                        }
+                        step = diffDst;
+                    } else if (diffDst != step * static_cast<int32_t>(lane) ||
+                               diffRhs != step * static_cast<int32_t>(lane)) {
+                        return false;
+                    }
                 }
             }
         }
 
         if (!isImm) {
-            const int32_t lastDst = firstDst - static_cast<int32_t>(lanes - 1) * elemDwords;
-            const int32_t lastRight = firstRight - static_cast<int32_t>(lanes - 1) * elemDwords;
-            const bool overlaps = !(firstDst < lastRight || firstRight < lastDst);
+            const int32_t lastDst = firstDst + step * static_cast<int32_t>(lanes - 1);
+            const int32_t lastRight = firstRight + step * static_cast<int32_t>(lanes - 1);
+            const int32_t minDst = firstDst < lastDst ? firstDst : lastDst;
+            const int32_t maxDst = firstDst > lastDst ? firstDst : lastDst;
+            const int32_t minRight = firstRight < lastRight ? firstRight : lastRight;
+            const int32_t maxRight = firstRight > lastRight ? firstRight : lastRight;
+            const bool overlaps = !(maxDst < minRight || maxRight < minDst);
             if (overlaps && firstDst != firstRight) return false;
         }
 

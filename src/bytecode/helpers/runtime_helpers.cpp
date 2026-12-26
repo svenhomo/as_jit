@@ -10,6 +10,7 @@
 #include <as_scriptobject.h>
 #include <as_texts.h>
 
+#include <bit>
 #include <cassert>
 #include <cstring>
 
@@ -282,37 +283,96 @@ int InvokeSystemFunctionSafe(asSVMRegisters* regs, int funcId) {
     return CallSystemFunction(funcId, Ctx(regs));
 }
 
-bool CanUseFastScalarSysCall(const asCScriptFunction* function) noexcept {
+enum class FastSysKind : uint8_t {
+    None = 0,
+    Int32Args,      // 0..4 x 32-bit int/uint/bool -> void / 32-bit / 64-bit int
+    Int64Arg1,      // 1 x 64-bit int -> 64-bit int / 32-bit int / void
+    Int64Arg2,      // 2 x 64-bit int -> 64-bit int / 32-bit int / void
+    Float1ToFloat,  // float(float)
+    Float2ToFloat,  // float(float, float)
+    Double1ToDouble,// double(double)
+    Double2ToDouble,// double(double, double)
+};
+
+FastSysKind ClassifyFastSysCall(const asCScriptFunction* function) noexcept {
     if (!function || function->funcType != asFUNC_SYSTEM || !function->sysFuncIntf ||
         function->DoesReturnOnStack()) {
-        return false;
+        return FastSysKind::None;
     }
     const asSSystemFunctionInterface* sys = function->sysFuncIntf;
     if (sys->callConv != ICC_CDECL || sys->auxiliary != nullptr ||
         sys->takesObjByVal || sys->returnAutoHandle ||
         sys->cleanArgs.GetLength() != 0 || sys->hostReturnInMemory ||
-        sys->hostReturnFloat || sys->hostReturnSize > 2) {
-        return false;
+        sys->hostReturnSize > 2) {
+        return FastSysKind::None;
+    }
+    const asUINT argc = function->parameterTypes.GetLength();
+    if (sys->hostReturnFloat) {
+        if (function->returnType.IsFloatType() && sys->hostReturnSize == 1) {
+            if (argc == 1 && function->parameterTypes[0].IsFloatType() && !function->parameterTypes[0].IsReference())
+                return FastSysKind::Float1ToFloat;
+            if (argc == 2 && function->parameterTypes[0].IsFloatType() && !function->parameterTypes[0].IsReference() &&
+                function->parameterTypes[1].IsFloatType() && !function->parameterTypes[1].IsReference())
+                return FastSysKind::Float2ToFloat;
+        }
+        if (function->returnType.IsDoubleType() && sys->hostReturnSize == 2) {
+            if (argc == 1 && function->parameterTypes[0].IsDoubleType() && !function->parameterTypes[0].IsReference())
+                return FastSysKind::Double1ToDouble;
+            if (argc == 2 && function->parameterTypes[0].IsDoubleType() && !function->parameterTypes[0].IsReference() &&
+                function->parameterTypes[1].IsDoubleType() && !function->parameterTypes[1].IsReference())
+                return FastSysKind::Double2ToDouble;
+        }
+        return FastSysKind::None;
     }
     if ((function->returnType.IsObject() || function->returnType.IsFuncdef()) &&
         !function->returnType.IsReference() && !function->returnType.IsObjectHandle()) {
-        return false;
+        return FastSysKind::None;
     }
-    // Ensure every parameter is a simple 32-bit int/uint/bool/enum (no floats/doubles/64-bit/refs on stack)
-    if (function->parameterTypes.GetLength() > 4) {
-        return false;
-    }
-    for (asUINT i = 0; i < function->parameterTypes.GetLength(); ++i) {
-        const asCDataType& dt = function->parameterTypes[i];
-        if (dt.IsReference() || dt.IsObject() || dt.IsFuncdef() ||
-            dt.IsFloatType() || dt.IsDoubleType() || dt.GetSizeOnStackDWords() != 1) {
-            return false;
+
+    auto isInt32Param = [](const asCDataType& dt) noexcept {
+        return !dt.IsReference() && !dt.IsObject() && !dt.IsFuncdef() &&
+               !dt.IsFloatType() && !dt.IsDoubleType() && dt.GetSizeOnStackDWords() == 1;
+    };
+    auto isInt64Param = [](const asCDataType& dt) noexcept {
+        return !dt.IsReference() && !dt.IsObject() && !dt.IsFuncdef() &&
+               !dt.IsFloatType() && !dt.IsDoubleType() && dt.GetSizeOnStackDWords() == 2;
+    };
+
+    if (argc <= 4 && static_cast<asUINT>(sys->paramSize) == argc) {
+        bool all32 = true;
+        for (asUINT i = 0; i < argc; ++i) {
+            if (!isInt32Param(function->parameterTypes[i])) { all32 = false; break; }
         }
+        if (all32) return FastSysKind::Int32Args;
     }
-    return static_cast<asUINT>(sys->paramSize) == function->parameterTypes.GetLength();
+    if (argc == 1 && sys->paramSize == 2 && isInt64Param(function->parameterTypes[0])) {
+        return FastSysKind::Int64Arg1;
+    }
+    if (argc == 2 && sys->paramSize == 4 &&
+        isInt64Param(function->parameterTypes[0]) && isInt64Param(function->parameterTypes[1])) {
+        return FastSysKind::Int64Arg2;
+    }
+    return FastSysKind::None;
 }
 
-int FastScalarSysCall(asSVMRegisters* regs, asCScriptFunction* function) {
+FastSysHelperFn GetFastSysHelper(const asCScriptFunction* function) noexcept {
+    switch (ClassifyFastSysCall(function)) {
+    case FastSysKind::Int32Args:      return &FastSysCallI32;
+    case FastSysKind::Int64Arg1:
+    case FastSysKind::Int64Arg2:      return &FastSysCallI64;
+    case FastSysKind::Float1ToFloat:
+    case FastSysKind::Float2ToFloat:  return &FastSysCallF32;
+    case FastSysKind::Double1ToDouble:
+    case FastSysKind::Double2ToDouble:return &FastSysCallF64;
+    default:                          return nullptr;
+    }
+}
+
+bool CanUseFastScalarSysCall(const asCScriptFunction* function) noexcept {
+    return GetFastSysHelper(function) != nullptr;
+}
+
+int FastSysCallI32(asSVMRegisters* regs, asCScriptFunction* function) {
     auto* ctx = Ctx(regs);
     const asSSystemFunctionInterface* sys = function->sysFuncIntf;
     const asDWORD* args = regs->stackPointer;
@@ -322,7 +382,7 @@ int FastScalarSysCall(asSVMRegisters* regs, asCScriptFunction* function) {
     regs->objectType = function->returnType.GetTypeInfo();
     ctx->m_callingSystemFunction = function;
 
-    auto callIt = [&]<typename Ret>() -> Ret {
+    auto call32 = [&]<typename Ret>() -> Ret {
         switch (n) {
         case 0: return reinterpret_cast<Ret (*)()>(addr)();
         case 1: return reinterpret_cast<Ret (*)(asDWORD)>(addr)(args[0]);
@@ -334,14 +394,14 @@ int FastScalarSysCall(asSVMRegisters* regs, asCScriptFunction* function) {
 
     asQWORD result = 0;
 #ifdef AS_NO_EXCEPTIONS
-    if (sys->hostReturnSize == 0)      callIt.template operator()<void>();
-    else if (sys->hostReturnSize == 1) result = callIt.template operator()<asDWORD>();
-    else                               result = callIt.template operator()<asQWORD>();
+    if (sys->hostReturnSize == 0)      call32.template operator()<void>();
+    else if (sys->hostReturnSize == 1) result = call32.template operator()<asDWORD>();
+    else                               result = call32.template operator()<asQWORD>();
 #else
     try {
-        if (sys->hostReturnSize == 0)      callIt.template operator()<void>();
-        else if (sys->hostReturnSize == 1) result = callIt.template operator()<asDWORD>();
-        else                               result = callIt.template operator()<asQWORD>();
+        if (sys->hostReturnSize == 0)      call32.template operator()<void>();
+        else if (sys->hostReturnSize == 1) result = call32.template operator()<asDWORD>();
+        else                               result = call32.template operator()<asQWORD>();
     } catch (...) {
         ctx->HandleAppException();
     }
@@ -357,6 +417,104 @@ int FastScalarSysCall(asSVMRegisters* regs, asCScriptFunction* function) {
         regs->valueRegister = result;
     }
     return n;
+}
+
+int FastSysCallI64(asSVMRegisters* regs, asCScriptFunction* function) {
+    auto* ctx = Ctx(regs);
+    const asSSystemFunctionInterface* sys = function->sysFuncIntf;
+    const asDWORD* args = regs->stackPointer;
+    const int paramDwords = sys->paramSize;
+    const asPWORD addr = FuncPtrToUInt(sys->func);
+
+    regs->objectType = function->returnType.GetTypeInfo();
+    ctx->m_callingSystemFunction = function;
+
+    auto dispatch = [&]() -> asQWORD {
+        const asQWORD a0 = LoadUnaligned<asQWORD>(args);
+        if (paramDwords == 2) {
+            if (sys->hostReturnSize == 0) { reinterpret_cast<void (*)(asQWORD)>(addr)(a0); return 0; }
+            if (sys->hostReturnSize == 1) return reinterpret_cast<asDWORD (*)(asQWORD)>(addr)(a0);
+            return reinterpret_cast<asQWORD (*)(asQWORD)>(addr)(a0);
+        }
+        const asQWORD a1 = LoadUnaligned<asQWORD>(args + 2);
+        if (sys->hostReturnSize == 0) { reinterpret_cast<void (*)(asQWORD, asQWORD)>(addr)(a0, a1); return 0; }
+        if (sys->hostReturnSize == 1) return reinterpret_cast<asDWORD (*)(asQWORD, asQWORD)>(addr)(a0, a1);
+        return reinterpret_cast<asQWORD (*)(asQWORD, asQWORD)>(addr)(a0, a1);
+    };
+
+    asQWORD result = 0;
+#ifdef AS_NO_EXCEPTIONS
+    result = dispatch();
+#else
+    try {
+        result = dispatch();
+    } catch (...) {
+        ctx->HandleAppException();
+    }
+#endif
+    ctx->m_callingSystemFunction = nullptr;
+
+    if (sys->hostReturnSize == 1)      StoreValueReg32(regs, static_cast<asDWORD>(result));
+    else if (sys->hostReturnSize == 2) regs->valueRegister = result;
+    return paramDwords;
+}
+
+int FastSysCallF32(asSVMRegisters* regs, asCScriptFunction* function) {
+    auto* ctx = Ctx(regs);
+    const asSSystemFunctionInterface* sys = function->sysFuncIntf;
+    const asDWORD* args = regs->stackPointer;
+    const int paramDwords = sys->paramSize;
+    const asPWORD addr = FuncPtrToUInt(sys->func);
+
+    regs->objectType = nullptr;
+    ctx->m_callingSystemFunction = function;
+
+    float r = 0.0f;
+#ifdef AS_NO_EXCEPTIONS
+    r = (paramDwords == 1)
+            ? reinterpret_cast<float (*)(float)>(addr)(LoadUnaligned<float>(args))
+            : reinterpret_cast<float (*)(float, float)>(addr)(LoadUnaligned<float>(args), LoadUnaligned<float>(args + 1));
+#else
+    try {
+        r = (paramDwords == 1)
+                ? reinterpret_cast<float (*)(float)>(addr)(LoadUnaligned<float>(args))
+                : reinterpret_cast<float (*)(float, float)>(addr)(LoadUnaligned<float>(args), LoadUnaligned<float>(args + 1));
+    } catch (...) {
+        ctx->HandleAppException();
+    }
+#endif
+    ctx->m_callingSystemFunction = nullptr;
+    StoreValueReg32(regs, std::bit_cast<asDWORD>(r));
+    return paramDwords;
+}
+
+int FastSysCallF64(asSVMRegisters* regs, asCScriptFunction* function) {
+    auto* ctx = Ctx(regs);
+    const asSSystemFunctionInterface* sys = function->sysFuncIntf;
+    const asDWORD* args = regs->stackPointer;
+    const int paramDwords = sys->paramSize;
+    const asPWORD addr = FuncPtrToUInt(sys->func);
+
+    regs->objectType = nullptr;
+    ctx->m_callingSystemFunction = function;
+
+    double r = 0.0;
+#ifdef AS_NO_EXCEPTIONS
+    r = (paramDwords == 2)
+            ? reinterpret_cast<double (*)(double)>(addr)(LoadUnaligned<double>(args))
+            : reinterpret_cast<double (*)(double, double)>(addr)(LoadUnaligned<double>(args), LoadUnaligned<double>(args + 2));
+#else
+    try {
+        r = (paramDwords == 2)
+                ? reinterpret_cast<double (*)(double)>(addr)(LoadUnaligned<double>(args))
+                : reinterpret_cast<double (*)(double, double)>(addr)(LoadUnaligned<double>(args), LoadUnaligned<double>(args + 2));
+    } catch (...) {
+        ctx->HandleAppException();
+    }
+#endif
+    ctx->m_callingSystemFunction = nullptr;
+    regs->valueRegister = std::bit_cast<asQWORD>(r);
+    return paramDwords;
 }
 
 int FinishSystemCall(asSVMRegisters* regs) {
@@ -440,9 +598,7 @@ int CallFunctionPointerProfiled(asSVMRegisters* regs, asCScriptFunction* func,
             scriptCall = true;
         }
     } else if (func->funcType == asFUNC_SYSTEM) {
-        regs->stackPointer += CanUseFastScalarSysCall(func)
-                                   ? FastScalarSysCall(regs, func)
-                                   : CallSystemFunction(func->id, ctx);
+        regs->stackPointer += CallSystemFunction(func->id, ctx);
         regs->programPointer = const_cast<asDWORD*>(nextBc);
         systemCall = true;
     } else if (func->funcType == asFUNC_IMPORTED) {

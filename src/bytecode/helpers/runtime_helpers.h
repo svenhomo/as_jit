@@ -51,8 +51,13 @@ int RaiseAndCatchInternalException(asSVMRegisters* regs, const asDWORD* bc,
 // Exception-safe system call helper for all platforms/ABIs
 int InvokeSystemFunctionSafe(asSVMRegisters* regs, int funcId);
 
-// Fast native C++ exception-safe scalar system call wrappers for hot plain functions
-[[nodiscard]] bool CanUseFastScalarSysCall(const asCScriptFunction* function) noexcept;
-int FastScalarSysCall(asSVMRegisters* regs, asCScriptFunction* function);
+// Fast native C++ exception-safe scalar system call wrappers (resolved at compile time, zero runtime dispatch)
+using FastSysHelperFn = int (*)(asSVMRegisters*, asCScriptFunction*);
+[[nodiscard]] FastSysHelperFn GetFastSysHelper(const asCScriptFunction* function) noexcept;
+[[nodiscard]] bool            CanUseFastScalarSysCall(const asCScriptFunction* function) noexcept;
+int FastSysCallI32(asSVMRegisters* regs, asCScriptFunction* function);
+int FastSysCallI64(asSVMRegisters* regs, asCScriptFunction* function);
+int FastSysCallF32(asSVMRegisters* regs, asCScriptFunction* function);
+int FastSysCallF64(asSVMRegisters* regs, asCScriptFunction* function);
 
 } // namespace asjit::bc::helpers

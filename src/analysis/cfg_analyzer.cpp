@@ -39,16 +39,16 @@ bool AnalyzeCfg(const bc::DecodedFunction& decoded, CfgInfo& out) {
         }
     }
 
-    // Mark the JitEntry at each loop header (often immediately after asBC_SUSPEND) as an OSR point.
+    // Mark the first JitEntry inside each loop [target, backedge] as an OSR point.
+    // This covers both `for` loops (SUSPEND + JitEntry at header) and `while` loops
+    // (CMP + Jcc + SUSPEND + JitEntry inside loop entry).
     for (size_t i = 0; i < n; ++i) {
-        if (!out.isLoopHeader[i]) continue;
-        for (size_t k = i; k < n && k < i + 16; ++k) {
-            const asEBCInstr op = decoded.instructions[k].op;
-            if (op == asBC_JitEntry) {
+        if (!out.isBackedge[i]) continue;
+        const int32_t target = decoded.BranchTargetIndex(i);
+        if (target < 0) continue;
+        for (size_t k = static_cast<size_t>(target); k <= i; ++k) {
+            if (decoded.instructions[k].op == asBC_JitEntry) {
                 out.isOsrPoint[k] = 1;
-                break;
-            }
-            if (bc::IsAnyBranch(op) || op == asBC_RET || op == asBC_JMPP) {
                 break;
             }
         }

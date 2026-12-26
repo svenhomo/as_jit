@@ -36,6 +36,7 @@ CpuSupport EvaluateCpuSupport(const asmjit::CpuFeatures& features, bool requireA
         return info;
     }
 #  if defined(ASJIT_BUILD_AVX2) && ASJIT_BUILD_AVX2
+    (void)requireAvx2;
     const bool needAvx2 = true;
 #  else
     const bool needAvx2 = requireAvx2;

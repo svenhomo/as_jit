@@ -1,5 +1,6 @@
 #include "analysis/inline_planner.h"
 #include "bytecode/bc_traits.h"
+#include "bytecode/helpers/runtime_helpers.h"
 
 #include <as_objecttype.h>
 #include <as_scriptengine.h>
@@ -338,26 +339,26 @@ void PlanInlinesAndDevirt(asCScriptEngine* engine,
                 }
             }
         } else if (inst.op == asBC_CallPtr && config.enablePgoDevirt) {
-            asCScriptFunction* monoTarget = nullptr;
             if (profile) {
                 if (const auto* cs = profile->FindCallSite(static_cast<uint32_t>(i));
                     cs && cs->state == hotspot::IcState::Monomorphic && cs->hits >= 4 && cs->monoTarget) {
                     auto* cand = static_cast<asCScriptFunction*>(cs->monoTarget);
-                    if (cand && cand->funcType == asFUNC_SCRIPT) {
-                        monoTarget = cand;
+                    if (cand && cand != fn && cand->funcType == asFUNC_SCRIPT) {
+                        InlineBody body;
+                        if (config.enableInlining && DecodeInlineBody(cand, body)) {
+                            out.sites[i].kind = CallSitePlanKind::IndirectDevirtInline;
+                            out.sites[i].target = cand;
+                            out.sites[i].body = std::move(body);
+                        } else {
+                            out.sites[i].kind = CallSitePlanKind::IndirectDevirtDirect;
+                            out.sites[i].target = cand;
+                            out.sites[i].body = InlineBody{};
+                        }
+                    } else if (cand && cand->funcType == asFUNC_SYSTEM &&
+                               bc::helpers::GetFastSysHelper(cand) != nullptr) {
+                        out.sites[i].kind = CallSitePlanKind::IndirectDevirtFastSys;
+                        out.sites[i].target = cand;
                     }
-                }
-            }
-            if (monoTarget && monoTarget != fn) {
-                InlineBody body;
-                if (config.enableInlining && DecodeInlineBody(monoTarget, body)) {
-                    out.sites[i].kind = CallSitePlanKind::IndirectDevirtInline;
-                    out.sites[i].target = monoTarget;
-                    out.sites[i].body = std::move(body);
-                } else {
-                    out.sites[i].kind = CallSitePlanKind::IndirectDevirtDirect;
-                    out.sites[i].target = monoTarget;
-                    out.sites[i].body = InlineBody{};
                 }
             }
         }

@@ -355,19 +355,180 @@ EmitStatus EmitCalls(X86EmitContext& ctx,
             plan.kind == analysis::CallSitePlanKind::IndirectDevirtDirect) {
             return EmitGuardedInlineCall(ctx, plan, inst, ip, false, true);
         }
+        if (plan.kind == analysis::CallSitePlanKind::IndirectDevirtFastSys && plan.target) {
+            if (const auto fastHelper = bc::helpers::GetFastSysHelper(plan.target)) {
+                Label slow = cc.new_label(), done = cc.new_label(), noSusp = cc.new_label();
+                x86::Gp actual = cc.new_gp_ptr("indFn");
+                x86::Gp expected = cc.new_gp_ptr("expFn");
+                cc.mov(actual, ctx.PtrMem(ctx.fp, -asBC_SWORDARG1(ip) * 4));
+                ctx.MovImmPtr(expected, plan.target);
+                cc.cmp(actual, expected);
+                cc.jne(slow);
+                ctx.devirtCount++;
+
+                ctx.StoreImmPtr(ctx.PtrMem(ctx.regs, bc::kRegProgramPointer), ip);
+                x86::Gp popDwords = cc.new_gp32("popDw");
+                InvokeNode* inv = nullptr;
+                if (ctx.SafeInvoke(Out(inv), Imm(reinterpret_cast<intptr_t>(fastHelper)),
+                                   FuncSignature::build<int, asSVMRegisters*, asCScriptFunction*>()) != Error::kOk) {
+                    return EmitStatus::Error;
+                }
+                inv->set_arg(0, ctx.regs);
+                inv->set_arg(1, Imm(reinterpret_cast<intptr_t>(plan.target)));
+                inv->set_ret(0, popDwords);
+
+                x86::Gp sp = cc.new_gp_ptr("sysSp");
+                ctx.LoadSp(sp);
+                if constexpr (kIs64) {
+                    x86::Gp pop64 = cc.new_gp64("pop64");
+                    cc.movsxd(pop64, popDwords);
+                    cc.shl(pop64, 2);
+                    cc.add(sp, pop64);
+                } else {
+                    cc.shl(popDwords, 2);
+                    cc.add(sp, popDwords);
+                }
+                ctx.StoreSp(sp);
+                ctx.StoreImmPtr(ctx.PtrMem(ctx.regs, bc::kRegProgramPointer), ip + inst.size);
+
+                cc.cmp(x86::byte_ptr(ctx.regs, bc::kRegDoProcessSuspend), 0);
+                cc.je(noSusp);
+                InvokeNode* fin = nullptr;
+                const int32_t catchTgt = ctx.fa.catches.catchTarget[index];
+                if (catchTgt >= 0) {
+                    if (ctx.SafeInvoke(Out(fin), Imm(reinterpret_cast<intptr_t>(&bc::helpers::FinishSystemCallAt)),
+                                       FuncSignature::build<int, asSVMRegisters*, asCScriptFunction*,
+                                                            const asSTryCatchInfo*, int>()) != Error::kOk) {
+                        return EmitStatus::Error;
+                    }
+                    fin->set_arg(0, ctx.regs);
+                    fin->set_arg(1, Imm(reinterpret_cast<intptr_t>(ctx.fn)));
+                    fin->set_arg(2, Imm(reinterpret_cast<intptr_t>(ctx.fa.catches.catchInfo[index])));
+                    fin->set_arg(3, Imm(ctx.fa.catches.catchNeedsCleanup[index]));
+                } else {
+                    if (ctx.SafeInvoke(Out(fin), Imm(reinterpret_cast<intptr_t>(&bc::helpers::FinishSystemCall)),
+                                       FuncSignature::build<int, asSVMRegisters*>()) != Error::kOk) {
+                        return EmitStatus::Error;
+                    }
+                    fin->set_arg(0, ctx.regs);
+                }
+                x86::Gp finRes = cc.new_gp32("finRes");
+                fin->set_ret(0, finRes);
+                if (catchTgt >= 0) {
+                    cc.cmp(finRes, bc::kJitBcCaught);
+                    cc.je(ctx.labels[static_cast<size_t>(catchTgt)]);
+                }
+                cc.test(finRes, finRes);
+                cc.jnz(ctx.exitLabel);
+                cc.bind(noSusp);
+                cc.jmp(done);
+
+                cc.bind(slow);
+                if (!ctx.EmitHelperCall(inst, ip)) return EmitStatus::Error;
+                cc.bind(done);
+                return EmitStatus::Success;
+            }
+        }
         return EmitStatus::Unhandled;
+    }
+
+    case asBC_CALLBND: {
+        const asUINT impIdx = static_cast<asUINT>(asBC_INTARG(ip) & ~FUNC_IMPORTED);
+        if (impIdx >= ctx.engine->importedFunctions.GetLength() || !ctx.engine->importedFunctions[impIdx]) {
+            return EmitStatus::Unhandled;
+        }
+        auto* bindInfo = ctx.engine->importedFunctions[impIdx];
+        const int boundId = bindInfo->boundFunctionId;
+        if (boundId <= 0 || static_cast<asUINT>(boundId) >= ctx.engine->scriptFunctions.GetLength()) {
+            return EmitStatus::Unhandled;
+        }
+        asCScriptFunction* bound = ctx.engine->scriptFunctions[boundId];
+        const auto fastHelper = (bound && bound->funcType == asFUNC_SYSTEM)
+                                    ? bc::helpers::GetFastSysHelper(bound)
+                                    : nullptr;
+        if (!fastHelper) {
+            return EmitStatus::Unhandled;
+        }
+
+        Label slow = cc.new_label(), noSusp = cc.new_label(), done = cc.new_label();
+        x86::Gp idPtr = cc.new_gp_ptr("bndIdPtr");
+        ctx.MovImmPtr(idPtr, &bindInfo->boundFunctionId);
+        cc.cmp(x86::dword_ptr(idPtr), Imm(boundId));
+        cc.jne(slow);
+
+        ctx.StoreImmPtr(ctx.PtrMem(ctx.regs, bc::kRegProgramPointer), ip);
+        x86::Gp popDwords = cc.new_gp32("popDw");
+        InvokeNode* inv = nullptr;
+        if (ctx.SafeInvoke(Out(inv), Imm(reinterpret_cast<intptr_t>(fastHelper)),
+                           FuncSignature::build<int, asSVMRegisters*, asCScriptFunction*>()) != Error::kOk) {
+            return EmitStatus::Error;
+        }
+        inv->set_arg(0, ctx.regs);
+        inv->set_arg(1, Imm(reinterpret_cast<intptr_t>(bound)));
+        inv->set_ret(0, popDwords);
+
+        x86::Gp sp = cc.new_gp_ptr("sysSp");
+        ctx.LoadSp(sp);
+        if constexpr (kIs64) {
+            x86::Gp pop64 = cc.new_gp64("pop64");
+            cc.movsxd(pop64, popDwords);
+            cc.shl(pop64, 2);
+            cc.add(sp, pop64);
+        } else {
+            cc.shl(popDwords, 2);
+            cc.add(sp, popDwords);
+        }
+        ctx.StoreSp(sp);
+        ctx.StoreImmPtr(ctx.PtrMem(ctx.regs, bc::kRegProgramPointer), ip + inst.size);
+
+        cc.cmp(x86::byte_ptr(ctx.regs, bc::kRegDoProcessSuspend), 0);
+        cc.je(noSusp);
+        InvokeNode* fin = nullptr;
+        const int32_t catchTgt = ctx.fa.catches.catchTarget[index];
+        if (catchTgt >= 0) {
+            if (ctx.SafeInvoke(Out(fin), Imm(reinterpret_cast<intptr_t>(&bc::helpers::FinishSystemCallAt)),
+                               FuncSignature::build<int, asSVMRegisters*, asCScriptFunction*,
+                                                    const asSTryCatchInfo*, int>()) != Error::kOk) {
+                return EmitStatus::Error;
+            }
+            fin->set_arg(0, ctx.regs);
+            fin->set_arg(1, Imm(reinterpret_cast<intptr_t>(ctx.fn)));
+            fin->set_arg(2, Imm(reinterpret_cast<intptr_t>(ctx.fa.catches.catchInfo[index])));
+            fin->set_arg(3, Imm(ctx.fa.catches.catchNeedsCleanup[index]));
+        } else {
+            if (ctx.SafeInvoke(Out(fin), Imm(reinterpret_cast<intptr_t>(&bc::helpers::FinishSystemCall)),
+                               FuncSignature::build<int, asSVMRegisters*>()) != Error::kOk) {
+                return EmitStatus::Error;
+            }
+            fin->set_arg(0, ctx.regs);
+        }
+        x86::Gp finRes = cc.new_gp32("finRes");
+        fin->set_ret(0, finRes);
+        if (catchTgt >= 0) {
+            cc.cmp(finRes, bc::kJitBcCaught);
+            cc.je(ctx.labels[static_cast<size_t>(catchTgt)]);
+        }
+        cc.test(finRes, finRes);
+        cc.jnz(ctx.exitLabel);
+        cc.bind(noSusp);
+        cc.jmp(done);
+
+        cc.bind(slow);
+        if (!ctx.EmitHelperCall(inst, ip)) return EmitStatus::Error;
+        cc.bind(done);
+        return EmitStatus::Success;
     }
 
     case asBC_CALLSYS: {
         asCScriptFunction* target = ctx.engine->scriptFunctions[asBC_INTARG(ip)];
-        const bool fastScalar = bc::helpers::CanUseFastScalarSysCall(target);
+        const auto fastHelper = bc::helpers::GetFastSysHelper(target);
 
         ctx.StoreImmPtr(ctx.PtrMem(ctx.regs, bc::kRegProgramPointer), ip);
 
         x86::Gp popDwords = cc.new_gp32("popDw");
         InvokeNode* inv = nullptr;
-        if (fastScalar) {
-            if (ctx.SafeInvoke(Out(inv), Imm(reinterpret_cast<intptr_t>(&bc::helpers::FastScalarSysCall)),
+        if (fastHelper) {
+            if (ctx.SafeInvoke(Out(inv), Imm(reinterpret_cast<intptr_t>(fastHelper)),
                                FuncSignature::build<int, asSVMRegisters*, asCScriptFunction*>()) != Error::kOk) {
                 return EmitStatus::Error;
             }

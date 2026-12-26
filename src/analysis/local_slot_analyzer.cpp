@@ -30,20 +30,55 @@ bool LocalSlotPlan::IsOffsetCached(int32_t offset) const noexcept {
 
 namespace {
 
+enum class RawKind : uint8_t {
+    None     = 0,
+    Raw32    = 1, // Untyped 32-bit move (SetV4/CpyVtoV4/PshV4/RDR4/WRTV4) - compatible with Int32 or Float32
+    Raw64    = 2, // Untyped 64-bit move (SetV8/CpyVtoV8/PshV8/RDR8/WRTV8) - compatible with Int64 or Float64
+    Int32    = 3,
+    Int64    = 4,
+    Float32  = 5,
+    Float64  = 6,
+    Conflict = 7,
+};
+
 struct SlotAccumulator {
-    SlotKind kind  = SlotKind::None;
+    RawKind  kind  = RawKind::None;
     uint32_t score = 0;
     bool     wide  = false; // occupies offset and offset - 1
 };
 
-void MergeKind(SlotAccumulator& acc, SlotKind k, bool isWide, uint32_t weight) noexcept {
-    if (acc.kind == SlotKind::None) {
+void MergeKind(SlotAccumulator& acc, RawKind k, bool isWide, uint32_t weight) noexcept {
+    if (acc.kind == RawKind::None) {
         acc.kind = k;
         acc.wide = isWide;
-    } else if (acc.kind != k || acc.wide != isWide) {
-        acc.kind = SlotKind::Conflict;
+    } else if (acc.wide != isWide) {
+        acc.kind = RawKind::Conflict;
+    } else if (acc.kind == k) {
+        // exact match
+    } else if (acc.kind == RawKind::Raw32 && (k == RawKind::Int32 || k == RawKind::Float32)) {
+        acc.kind = k;
+    } else if (k == RawKind::Raw32 && (acc.kind == RawKind::Int32 || acc.kind == RawKind::Float32)) {
+        // keep stronger typed kind
+    } else if (acc.kind == RawKind::Raw64 && (k == RawKind::Int64 || k == RawKind::Float64)) {
+        acc.kind = k;
+    } else if (k == RawKind::Raw64 && (acc.kind == RawKind::Int64 || acc.kind == RawKind::Float64)) {
+        // keep stronger typed kind
+    } else {
+        acc.kind = RawKind::Conflict;
     }
     acc.score += weight;
+}
+
+SlotKind ResolveKind(RawKind k) noexcept {
+    switch (k) {
+    case RawKind::Raw32:
+    case RawKind::Int32:   return SlotKind::Int32;
+    case RawKind::Raw64:
+    case RawKind::Int64:   return SlotKind::Int64;
+    case RawKind::Float32: return SlotKind::Float32;
+    case RawKind::Float64: return SlotKind::Float64;
+    default:               return SlotKind::Conflict;
+    }
 }
 
 } // namespace
@@ -120,7 +155,7 @@ void AnalyzeLocalSlots(asCScriptFunction* fn,
 
     std::unordered_map<int32_t, SlotAccumulator> usage;
 
-    auto record = [&](int32_t off, SlotKind kind, bool isWide, uint32_t weight) {
+    auto record = [&](int32_t off, RawKind kind, bool isWide, uint32_t weight) {
         if (off <= 0 || static_cast<uint32_t>(off) > varSpace) return;
         if (isWide && off <= 1) {
             excluded.insert(off);
@@ -163,9 +198,7 @@ void AnalyzeLocalSlots(asCScriptFunction* fn,
             excludeRange(asBC_SWORDARG1(ip), ptrWide ? 2 : 1);
             break;
 
-        // 32-bit integer locals
-        case asBC_SetV1:
-        case asBC_SetV2:
+        // Type-agnostic 32-bit moves (shared by int32 and float32 locals)
         case asBC_SetV4:
         case asBC_PshV4:
         case asBC_CpyVtoR4:
@@ -173,6 +206,19 @@ void AnalyzeLocalSlots(asCScriptFunction* fn,
         case asBC_CpyVtoG4:
         case asBC_CpyGtoV4:
         case asBC_LdGRdR4:
+        case asBC_RDR4:
+        case asBC_WRTV4:
+            record(asBC_SWORDARG0(ip), RawKind::Raw32, false, weight);
+            break;
+
+        case asBC_CpyVtoV4:
+            record(asBC_SWORDARG0(ip), RawKind::Raw32, false, weight);
+            record(asBC_SWORDARG1(ip), RawKind::Raw32, false, weight);
+            break;
+
+        // 32-bit integer locals
+        case asBC_SetV1:
+        case asBC_SetV2:
         case asBC_NEGi:
         case asBC_BNOT:
         case asBC_NOT:
@@ -189,25 +235,22 @@ void AnalyzeLocalSlots(asCScriptFunction* fn,
         case asBC_JMPP:
         case asBC_RDR1:
         case asBC_RDR2:
-        case asBC_RDR4:
         case asBC_WRTV1:
         case asBC_WRTV2:
-        case asBC_WRTV4:
-            record(asBC_SWORDARG0(ip), SlotKind::Int32, false, weight);
+            record(asBC_SWORDARG0(ip), RawKind::Int32, false, weight);
             break;
 
-        case asBC_CpyVtoV4:
         case asBC_CMPi:
         case asBC_CMPu:
-            record(asBC_SWORDARG0(ip), SlotKind::Int32, false, weight);
-            record(asBC_SWORDARG1(ip), SlotKind::Int32, false, weight);
+            record(asBC_SWORDARG0(ip), RawKind::Int32, false, weight);
+            record(asBC_SWORDARG1(ip), RawKind::Int32, false, weight);
             break;
 
         case asBC_ADDIi:
         case asBC_SUBIi:
         case asBC_MULIi:
-            record(asBC_SWORDARG0(ip), SlotKind::Int32, false, weight);
-            record(asBC_SWORDARG1(ip), SlotKind::Int32, false, weight);
+            record(asBC_SWORDARG0(ip), RawKind::Int32, false, weight);
+            record(asBC_SWORDARG1(ip), RawKind::Int32, false, weight);
             break;
 
         case asBC_ADDi:
@@ -225,9 +268,9 @@ void AnalyzeLocalSlots(asCScriptFunction* fn,
         case asBC_BSRA:
         case asBC_POWi:
         case asBC_POWu:
-            record(asBC_SWORDARG0(ip), SlotKind::Int32, false, weight);
-            record(asBC_SWORDARG1(ip), SlotKind::Int32, false, weight);
-            record(asBC_SWORDARG2(ip), SlotKind::Int32, false, weight);
+            record(asBC_SWORDARG0(ip), RawKind::Int32, false, weight);
+            record(asBC_SWORDARG1(ip), RawKind::Int32, false, weight);
+            record(asBC_SWORDARG2(ip), RawKind::Int32, false, weight);
             break;
 
         // Pointer compare
@@ -236,23 +279,31 @@ void AnalyzeLocalSlots(asCScriptFunction* fn,
             excludeRange(asBC_SWORDARG1(ip), ptrWide ? 2 : 1);
             break;
 
-        // 64-bit integer locals
+        // Type-agnostic 64-bit moves (shared by int64 and float64 locals)
         case asBC_SetV8:
         case asBC_PshV8:
         case asBC_CpyVtoR8:
         case asBC_CpyRtoV8:
         case asBC_RDR8:
         case asBC_WRTV8:
-        case asBC_NEGi64:
-        case asBC_BNOT64:
-            record(asBC_SWORDARG0(ip), SlotKind::Int64, true, weight);
+            record(asBC_SWORDARG0(ip), RawKind::Raw64, true, weight);
             break;
 
         case asBC_CpyVtoV8:
+            record(asBC_SWORDARG0(ip), RawKind::Raw64, true, weight);
+            record(asBC_SWORDARG1(ip), RawKind::Raw64, true, weight);
+            break;
+
+        // 64-bit integer locals
+        case asBC_NEGi64:
+        case asBC_BNOT64:
+            record(asBC_SWORDARG0(ip), RawKind::Int64, true, weight);
+            break;
+
         case asBC_CMPi64:
         case asBC_CMPu64:
-            record(asBC_SWORDARG0(ip), SlotKind::Int64, true, weight);
-            record(asBC_SWORDARG1(ip), SlotKind::Int64, true, weight);
+            record(asBC_SWORDARG0(ip), RawKind::Int64, true, weight);
+            record(asBC_SWORDARG1(ip), RawKind::Int64, true, weight);
             break;
 
         case asBC_ADDi64:
@@ -267,40 +318,40 @@ void AnalyzeLocalSlots(asCScriptFunction* fn,
         case asBC_BXOR64:
         case asBC_POWi64:
         case asBC_POWu64:
-            record(asBC_SWORDARG0(ip), SlotKind::Int64, true, weight);
-            record(asBC_SWORDARG1(ip), SlotKind::Int64, true, weight);
-            record(asBC_SWORDARG2(ip), SlotKind::Int64, true, weight);
+            record(asBC_SWORDARG0(ip), RawKind::Int64, true, weight);
+            record(asBC_SWORDARG1(ip), RawKind::Int64, true, weight);
+            record(asBC_SWORDARG2(ip), RawKind::Int64, true, weight);
             break;
 
         case asBC_BSLL64:
         case asBC_BSRL64:
         case asBC_BSRA64:
-            record(asBC_SWORDARG0(ip), SlotKind::Int64, true, weight);
-            record(asBC_SWORDARG1(ip), SlotKind::Int64, true, weight);
-            record(asBC_SWORDARG2(ip), SlotKind::Int32, false, weight);
+            record(asBC_SWORDARG0(ip), RawKind::Int64, true, weight);
+            record(asBC_SWORDARG1(ip), RawKind::Int64, true, weight);
+            record(asBC_SWORDARG2(ip), RawKind::Int32, false, weight);
             break;
 
         case asBC_i64TOi:
-            record(asBC_SWORDARG0(ip), SlotKind::Int32, false, weight);
-            record(asBC_SWORDARG1(ip), SlotKind::Int64, true, weight);
+            record(asBC_SWORDARG0(ip), RawKind::Int32, false, weight);
+            record(asBC_SWORDARG1(ip), RawKind::Int64, true, weight);
             break;
         case asBC_uTOi64:
         case asBC_iTOi64:
-            record(asBC_SWORDARG0(ip), SlotKind::Int64, true, weight);
-            record(asBC_SWORDARG1(ip), SlotKind::Int32, false, weight);
+            record(asBC_SWORDARG0(ip), RawKind::Int64, true, weight);
+            record(asBC_SWORDARG1(ip), RawKind::Int32, false, weight);
             break;
 
         // Float32 locals
         case asBC_NEGf:
         case asBC_CMPIf:
-            record(asBC_SWORDARG0(ip), SlotKind::Float32, false, weight);
+            record(asBC_SWORDARG0(ip), RawKind::Float32, false, weight);
             break;
         case asBC_CMPf:
         case asBC_ADDIf:
         case asBC_SUBIf:
         case asBC_MULIf:
-            record(asBC_SWORDARG0(ip), SlotKind::Float32, false, weight);
-            record(asBC_SWORDARG1(ip), SlotKind::Float32, false, weight);
+            record(asBC_SWORDARG0(ip), RawKind::Float32, false, weight);
+            record(asBC_SWORDARG1(ip), RawKind::Float32, false, weight);
             break;
         case asBC_ADDf:
         case asBC_SUBf:
@@ -308,18 +359,18 @@ void AnalyzeLocalSlots(asCScriptFunction* fn,
         case asBC_DIVf:
         case asBC_MODf:
         case asBC_POWf:
-            record(asBC_SWORDARG0(ip), SlotKind::Float32, false, weight);
-            record(asBC_SWORDARG1(ip), SlotKind::Float32, false, weight);
-            record(asBC_SWORDARG2(ip), SlotKind::Float32, false, weight);
+            record(asBC_SWORDARG0(ip), RawKind::Float32, false, weight);
+            record(asBC_SWORDARG1(ip), RawKind::Float32, false, weight);
+            record(asBC_SWORDARG2(ip), RawKind::Float32, false, weight);
             break;
 
         // Float64 locals
         case asBC_NEGd:
-            record(asBC_SWORDARG0(ip), SlotKind::Float64, true, weight);
+            record(asBC_SWORDARG0(ip), RawKind::Float64, true, weight);
             break;
         case asBC_CMPd:
-            record(asBC_SWORDARG0(ip), SlotKind::Float64, true, weight);
-            record(asBC_SWORDARG1(ip), SlotKind::Float64, true, weight);
+            record(asBC_SWORDARG0(ip), RawKind::Float64, true, weight);
+            record(asBC_SWORDARG1(ip), RawKind::Float64, true, weight);
             break;
         case asBC_ADDd:
         case asBC_SUBd:
@@ -327,14 +378,14 @@ void AnalyzeLocalSlots(asCScriptFunction* fn,
         case asBC_DIVd:
         case asBC_MODd:
         case asBC_POWd:
-            record(asBC_SWORDARG0(ip), SlotKind::Float64, true, weight);
-            record(asBC_SWORDARG1(ip), SlotKind::Float64, true, weight);
-            record(asBC_SWORDARG2(ip), SlotKind::Float64, true, weight);
+            record(asBC_SWORDARG0(ip), RawKind::Float64, true, weight);
+            record(asBC_SWORDARG1(ip), RawKind::Float64, true, weight);
+            record(asBC_SWORDARG2(ip), RawKind::Float64, true, weight);
             break;
         case asBC_POWdi:
-            record(asBC_SWORDARG0(ip), SlotKind::Float64, true, weight);
-            record(asBC_SWORDARG1(ip), SlotKind::Float64, true, weight);
-            record(asBC_SWORDARG2(ip), SlotKind::Int32, false, weight);
+            record(asBC_SWORDARG0(ip), RawKind::Float64, true, weight);
+            record(asBC_SWORDARG1(ip), RawKind::Float64, true, weight);
+            record(asBC_SWORDARG2(ip), RawKind::Int32, false, weight);
             break;
 
         // Cross-domain conversions (in-place conversions conflict their slot kind)
@@ -350,31 +401,31 @@ void AnalyzeLocalSlots(asCScriptFunction* fn,
             break;
         case asBC_dTOi:
         case asBC_dTOu:
-            record(asBC_SWORDARG0(ip), SlotKind::Int32, false, weight);
-            record(asBC_SWORDARG1(ip), SlotKind::Float64, true, weight);
+            record(asBC_SWORDARG0(ip), RawKind::Int32, false, weight);
+            record(asBC_SWORDARG1(ip), RawKind::Float64, true, weight);
             break;
         case asBC_iTOd:
         case asBC_uTOd:
-            record(asBC_SWORDARG0(ip), SlotKind::Float64, true, weight);
-            record(asBC_SWORDARG1(ip), SlotKind::Int32, false, weight);
+            record(asBC_SWORDARG0(ip), RawKind::Float64, true, weight);
+            record(asBC_SWORDARG1(ip), RawKind::Int32, false, weight);
             break;
         case asBC_dTOf:
-            record(asBC_SWORDARG0(ip), SlotKind::Float32, false, weight);
-            record(asBC_SWORDARG1(ip), SlotKind::Float64, true, weight);
+            record(asBC_SWORDARG0(ip), RawKind::Float32, false, weight);
+            record(asBC_SWORDARG1(ip), RawKind::Float64, true, weight);
             break;
         case asBC_fTOd:
-            record(asBC_SWORDARG0(ip), SlotKind::Float64, true, weight);
-            record(asBC_SWORDARG1(ip), SlotKind::Float32, false, weight);
+            record(asBC_SWORDARG0(ip), RawKind::Float64, true, weight);
+            record(asBC_SWORDARG1(ip), RawKind::Float32, false, weight);
             break;
         case asBC_fTOi64:
         case asBC_fTOu64:
-            record(asBC_SWORDARG0(ip), SlotKind::Int64, true, weight);
-            record(asBC_SWORDARG1(ip), SlotKind::Float32, false, weight);
+            record(asBC_SWORDARG0(ip), RawKind::Int64, true, weight);
+            record(asBC_SWORDARG1(ip), RawKind::Float32, false, weight);
             break;
         case asBC_i64TOf:
         case asBC_u64TOf:
-            record(asBC_SWORDARG0(ip), SlotKind::Float32, false, weight);
-            record(asBC_SWORDARG1(ip), SlotKind::Int64, true, weight);
+            record(asBC_SWORDARG0(ip), RawKind::Float32, false, weight);
+            record(asBC_SWORDARG1(ip), RawKind::Int64, true, weight);
             break;
 
         default:
@@ -386,7 +437,7 @@ void AnalyzeLocalSlots(asCScriptFunction* fn,
     // is excluded or used by another slot.
     std::unordered_map<int32_t, int32_t> dwordOwner;
     for (const auto& [off, acc] : usage) {
-        if (acc.kind == SlotKind::Conflict) {
+        if (acc.kind == RawKind::Conflict) {
             excludeRange(off, acc.wide ? 2 : 1);
             continue;
         }
@@ -405,15 +456,16 @@ void AnalyzeLocalSlots(asCScriptFunction* fn,
     std::vector<CachedLocalSlot> fpCandidates;
 
     for (const auto& [off, acc] : usage) {
-        if (acc.kind == SlotKind::Conflict || acc.kind == SlotKind::None) continue;
+        if (acc.kind == RawKind::Conflict || acc.kind == RawKind::None) continue;
         if (excluded.contains(off) || (acc.wide && excluded.contains(off - 1))) continue;
         if (acc.score < 2) continue;
 
-        if (acc.kind == SlotKind::Int32 || (budget.is64Bit && acc.kind == SlotKind::Int64)) {
-            gpCandidates.push_back(CachedLocalSlot{.offset = off, .kind = acc.kind, .score = acc.score});
+        const SlotKind resolved = ResolveKind(acc.kind);
+        if (resolved == SlotKind::Int32 || (budget.is64Bit && resolved == SlotKind::Int64)) {
+            gpCandidates.push_back(CachedLocalSlot{.offset = off, .kind = resolved, .score = acc.score});
         } else if (budget.maxFpCached > 0 &&
-                   (acc.kind == SlotKind::Float32 || acc.kind == SlotKind::Float64)) {
-            fpCandidates.push_back(CachedLocalSlot{.offset = off, .kind = acc.kind, .score = acc.score});
+                   (resolved == SlotKind::Float32 || resolved == SlotKind::Float64)) {
+            fpCandidates.push_back(CachedLocalSlot{.offset = off, .kind = resolved, .score = acc.score});
         }
     }
 

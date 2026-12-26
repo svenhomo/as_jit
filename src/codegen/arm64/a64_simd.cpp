@@ -35,7 +35,11 @@ size_t EmitSimdWindow(A64EmitContext& ctx, size_t index) {
         else if (win.op == asBC_SUBIf) cc.fsub(a.s4(), a.s4(), b.s4());
         else                           cc.fmul(a.s4(), a.s4(), b.s4());
     } else {
-        const int64_t rhsDisp = -static_cast<int64_t>(asBC_SWORDARG2(firstIp)) * 4;
+        const int32_t firstRight = asBC_SWORDARG2(firstIp);
+        const int32_t highestRight = win.descending
+            ? firstRight
+            : firstRight + static_cast<int32_t>(win.lanes - 1) * elemDwords;
+        const int64_t rhsDisp = -static_cast<int64_t>(highestRight) * 4;
         LoadVec128(cc, ctx.fp, rhsDisp, b);
         if (win.isDouble) {
             if (win.op == asBC_ADDd)      cc.fadd(a.d2(), a.d2(), b.d2());

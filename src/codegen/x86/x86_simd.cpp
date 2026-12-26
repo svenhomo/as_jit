@@ -56,9 +56,12 @@ size_t EmitSimdWindow(X86EmitContext& ctx, size_t index) {
         }
     } else {
         const int32_t firstRight = asBC_SWORDARG2(firstIp);
+        const int32_t highestRight = win.descending
+            ? firstRight
+            : firstRight + static_cast<int32_t>(win.lanes - 1) * elemDwords;
         const x86::Mem rhsMem = wideYmm
-            ? x86::ymmword_ptr(ctx.fp, -firstRight * 4)
-            : x86::xmmword_ptr(ctx.fp, -firstRight * 4);
+            ? x86::ymmword_ptr(ctx.fp, -highestRight * 4)
+            : x86::xmmword_ptr(ctx.fp, -highestRight * 4);
 
         if (win.isDouble) {
             x86::Vec a = wideYmm ? cc.new_ymm_pd("simdDa") : cc.new_xmm_pd("simdDa");

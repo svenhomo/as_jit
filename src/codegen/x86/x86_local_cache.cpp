@@ -102,7 +102,8 @@ void X86LocalCache::Load32(int32_t offset, const asmjit::x86::Gp& dst) const {
         cc_.mov(dst, gpRegs_[static_cast<size_t>(idx)].r32());
         return;
     }
-    if (const int32_t fidx = plan_.FindFpSlot(offset); fidx >= 0) {
+    if (const int32_t fidx = plan_.FindFpSlot(offset);
+        fidx >= 0 && plan_.fpSlots[static_cast<size_t>(fidx)].kind == analysis::SlotKind::Float32) {
         if (useAvx_) cc_.vmovd(dst, fpRegs_[static_cast<size_t>(fidx)]);
         else         cc_.movd(dst, fpRegs_[static_cast<size_t>(fidx)]);
         return;
@@ -115,7 +116,8 @@ void X86LocalCache::Store32(int32_t offset, const asmjit::x86::Gp& src) const {
         cc_.mov(gpRegs_[static_cast<size_t>(idx)].r32(), src);
         return;
     }
-    if (const int32_t fidx = plan_.FindFpSlot(offset); fidx >= 0) {
+    if (const int32_t fidx = plan_.FindFpSlot(offset);
+        fidx >= 0 && plan_.fpSlots[static_cast<size_t>(fidx)].kind == analysis::SlotKind::Float32) {
         if (useAvx_) cc_.vmovd(fpRegs_[static_cast<size_t>(fidx)], src);
         else         cc_.movd(fpRegs_[static_cast<size_t>(fidx)], src);
         return;
@@ -129,7 +131,8 @@ void X86LocalCache::Load64Gp(int32_t offset, const asmjit::x86::Gp& dst64) const
             cc_.mov(dst64, gpRegs_[static_cast<size_t>(idx)]);
             return;
         }
-        if (const int32_t fidx = plan_.FindFpSlot(offset); fidx >= 0) {
+        if (const int32_t fidx = plan_.FindFpSlot(offset);
+            fidx >= 0 && plan_.fpSlots[static_cast<size_t>(fidx)].kind == analysis::SlotKind::Float64) {
             if (useAvx_) cc_.vmovq(dst64, fpRegs_[static_cast<size_t>(fidx)]);
             else         cc_.movq(dst64, fpRegs_[static_cast<size_t>(fidx)]);
             return;
@@ -144,7 +147,8 @@ void X86LocalCache::Store64Gp(int32_t offset, const asmjit::x86::Gp& src64) cons
             cc_.mov(gpRegs_[static_cast<size_t>(idx)], src64);
             return;
         }
-        if (const int32_t fidx = plan_.FindFpSlot(offset); fidx >= 0) {
+        if (const int32_t fidx = plan_.FindFpSlot(offset);
+            fidx >= 0 && plan_.fpSlots[static_cast<size_t>(fidx)].kind == analysis::SlotKind::Float64) {
             if (useAvx_) cc_.vmovq(fpRegs_[static_cast<size_t>(fidx)], src64);
             else         cc_.movq(fpRegs_[static_cast<size_t>(fidx)], src64);
             return;
