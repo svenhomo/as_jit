@@ -164,10 +164,27 @@ EmitStatus EmitNumeric(X86EmitContext& ctx,
     case asBC_BSLL:
     case asBC_BSRL:
     case asBC_BSRA: {
+        const int32_t dstOff = asBC_SWORDARG0(ip);
+        const int32_t lhsOff = asBC_SWORDARG1(ip);
+        const int32_t rhsOff = asBC_SWORDARG2(ip);
+        const auto* dstR = (dstOff == lhsOff) ? lc.TryGp32(dstOff) : nullptr;
+        const auto* rhsR = lc.TryGp32(rhsOff);
+        if (dstR && rhsR && inst.op != asBC_BSLL && inst.op != asBC_BSRL && inst.op != asBC_BSRA) {
+            switch (inst.op) {
+            case asBC_ADDi: cc.add(*dstR, *rhsR); break;
+            case asBC_SUBi: cc.sub(*dstR, *rhsR); break;
+            case asBC_MULi: cc.imul(*dstR, *rhsR); break;
+            case asBC_BAND: cc.and_(*dstR, *rhsR); break;
+            case asBC_BOR:  cc.or_(*dstR, *rhsR); break;
+            case asBC_BXOR: cc.xor_(*dstR, *rhsR); break;
+            default: break;
+            }
+            return EmitStatus::Success;
+        }
         x86::Gp x = cc.new_gp32("x");
         x86::Gp y = cc.new_gp32("y");
-        lc.Load32(asBC_SWORDARG1(ip), x);
-        lc.Load32(asBC_SWORDARG2(ip), y);
+        lc.Load32(lhsOff, x);
+        lc.Load32(rhsOff, y);
         switch (inst.op) {
         case asBC_ADDi: cc.add(x, y); break;
         case asBC_SUBi: cc.sub(x, y); break;
@@ -180,20 +197,30 @@ EmitStatus EmitNumeric(X86EmitContext& ctx,
         case asBC_BSRA: cc.sar(x, y); break;
         default: break;
         }
-        lc.Store32(asBC_SWORDARG0(ip), x);
+        lc.Store32(dstOff, x);
         return EmitStatus::Success;
     }
 
     case asBC_ADDIi:
     case asBC_SUBIi:
     case asBC_MULIi: {
+        const int32_t dstOff = asBC_SWORDARG0(ip);
+        const int32_t srcOff = asBC_SWORDARG1(ip);
         const int32_t imm = asBC_INTARG(ip + 1);
+        if (dstOff == srcOff) {
+            if (const auto* r = lc.TryGp32(dstOff)) {
+                if (inst.op == asBC_ADDIi)      cc.add(*r, imm);
+                else if (inst.op == asBC_SUBIi) cc.sub(*r, imm);
+                else                            cc.imul(*r, *r, imm);
+                return EmitStatus::Success;
+            }
+        }
         x86::Gp x = cc.new_gp32("x");
-        lc.Load32(asBC_SWORDARG1(ip), x);
+        lc.Load32(srcOff, x);
         if (inst.op == asBC_ADDIi)      cc.add(x, imm);
         else if (inst.op == asBC_SUBIi) cc.sub(x, imm);
         else                            cc.imul(x, x, imm);
-        lc.Store32(asBC_SWORDARG0(ip), x);
+        lc.Store32(dstOff, x);
         return EmitStatus::Success;
     }
 
@@ -202,6 +229,13 @@ EmitStatus EmitNumeric(X86EmitContext& ctx,
     case asBC_IncVi:
     case asBC_DecVi: {
         const int32_t off = asBC_SWORDARG0(ip);
+        if (const auto* r = lc.TryGp32(off)) {
+            if (inst.op == asBC_NEGi)       cc.neg(*r);
+            else if (inst.op == asBC_BNOT)  cc.not_(*r);
+            else if (inst.op == asBC_IncVi) cc.inc(*r);
+            else                            cc.dec(*r);
+            return EmitStatus::Success;
+        }
         x86::Gp v = cc.new_gp32("v");
         lc.Load32(off, v);
         if (inst.op == asBC_NEGi)       cc.neg(v);
@@ -603,9 +637,26 @@ EmitStatus EmitNumeric(X86EmitContext& ctx,
     case asBC_ADDIf:
     case asBC_SUBIf:
     case asBC_MULIf: {
-        x86::Vec a = cc.new_xmm_ss("fa");
-        lc.LoadFloat(asBC_SWORDARG1(ip), a);
+        const int32_t dstOff = asBC_SWORDARG0(ip);
+        const int32_t srcOff = asBC_SWORDARG1(ip);
         const x86::Mem imm = cc.new_uint32_const(ConstPoolScope::kLocal, asBC_DWORDARG(ip + 1));
+        if (const auto* dstR = lc.TryFloat(dstOff)) {
+            if (const auto* srcR = lc.TryFloat(srcOff)) {
+                if (ctx.UseAvx()) {
+                    if (inst.op == asBC_ADDIf)      cc.vaddss(*dstR, *srcR, imm);
+                    else if (inst.op == asBC_SUBIf) cc.vsubss(*dstR, *srcR, imm);
+                    else                            cc.vmulss(*dstR, *srcR, imm);
+                    return EmitStatus::Success;
+                } else if (dstOff == srcOff) {
+                    if (inst.op == asBC_ADDIf)      cc.addss(*dstR, imm);
+                    else if (inst.op == asBC_SUBIf) cc.subss(*dstR, imm);
+                    else                            cc.mulss(*dstR, imm);
+                    return EmitStatus::Success;
+                }
+            }
+        }
+        x86::Vec a = cc.new_xmm_ss("fa");
+        lc.LoadFloat(srcOff, a);
         if (ctx.UseAvx()) {
             if (inst.op == asBC_ADDIf)      cc.vaddss(a, a, imm);
             else if (inst.op == asBC_SUBIf) cc.vsubss(a, a, imm);
@@ -615,7 +666,7 @@ EmitStatus EmitNumeric(X86EmitContext& ctx,
             else if (inst.op == asBC_SUBIf) cc.subss(a, imm);
             else                            cc.mulss(a, imm);
         }
-        lc.StoreFloat(asBC_SWORDARG0(ip), a);
+        lc.StoreFloat(dstOff, a);
         return EmitStatus::Success;
     }
 

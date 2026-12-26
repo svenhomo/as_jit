@@ -107,6 +107,38 @@ void A64LocalCache::ReloadAll() {
     LoadAllFromFrame();
 }
 
+const asmjit::a64::Gp* A64LocalCache::TryGp32(int32_t offset) const noexcept {
+    const int32_t idx = plan_.FindGpSlot(offset);
+    if (idx >= 0 && plan_.gpSlots[static_cast<size_t>(idx)].kind == analysis::SlotKind::Int32) {
+        return &gpRegs_[static_cast<size_t>(idx)];
+    }
+    return nullptr;
+}
+
+const asmjit::a64::Gp* A64LocalCache::TryGp64(int32_t offset) const noexcept {
+    const int32_t idx = plan_.FindGpSlot(offset);
+    if (idx >= 0 && plan_.gpSlots[static_cast<size_t>(idx)].kind == analysis::SlotKind::Int64) {
+        return &gpRegs_[static_cast<size_t>(idx)];
+    }
+    return nullptr;
+}
+
+const asmjit::a64::Vec* A64LocalCache::TryFloat(int32_t offset) const noexcept {
+    const int32_t idx = plan_.FindFpSlot(offset);
+    if (idx >= 0 && plan_.fpSlots[static_cast<size_t>(idx)].kind == analysis::SlotKind::Float32) {
+        return &fpRegs_[static_cast<size_t>(idx)];
+    }
+    return nullptr;
+}
+
+const asmjit::a64::Vec* A64LocalCache::TryDouble(int32_t offset) const noexcept {
+    const int32_t idx = plan_.FindFpSlot(offset);
+    if (idx >= 0 && plan_.fpSlots[static_cast<size_t>(idx)].kind == analysis::SlotKind::Float64) {
+        return &fpRegs_[static_cast<size_t>(idx)];
+    }
+    return nullptr;
+}
+
 void A64LocalCache::Load32(int32_t offset, const asmjit::a64::Gp& dstW) const {
     if (const int32_t idx = plan_.FindGpSlot(offset); idx >= 0) {
         cc_.mov(dstW, gpRegs_[static_cast<size_t>(idx)].w());

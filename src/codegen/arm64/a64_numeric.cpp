@@ -139,10 +139,31 @@ EmitStatus EmitNumeric(A64EmitContext& ctx,
     case asBC_BSLL:
     case asBC_BSRL:
     case asBC_BSRA: {
+        const int32_t dstOff = asBC_SWORDARG0(ip);
+        const int32_t lhsOff = asBC_SWORDARG1(ip);
+        const int32_t rhsOff = asBC_SWORDARG2(ip);
+        const auto* dstR = lc.TryGp32(dstOff);
+        const auto* lhsR = lc.TryGp32(lhsOff);
+        const auto* rhsR = lc.TryGp32(rhsOff);
+        if (dstR && lhsR && rhsR) {
+            switch (inst.op) {
+            case asBC_ADDi: cc.add(*dstR, *lhsR, *rhsR); break;
+            case asBC_SUBi: cc.sub(*dstR, *lhsR, *rhsR); break;
+            case asBC_MULi: cc.mul(*dstR, *lhsR, *rhsR); break;
+            case asBC_BAND: cc.and_(*dstR, *lhsR, *rhsR); break;
+            case asBC_BOR:  cc.orr(*dstR, *lhsR, *rhsR); break;
+            case asBC_BXOR: cc.eor(*dstR, *lhsR, *rhsR); break;
+            case asBC_BSLL: cc.lsl(*dstR, *lhsR, *rhsR); break;
+            case asBC_BSRL: cc.lsr(*dstR, *lhsR, *rhsR); break;
+            case asBC_BSRA: cc.asr(*dstR, *lhsR, *rhsR); break;
+            default: break;
+            }
+            return EmitStatus::Success;
+        }
         a64::Gp x = cc.new_gp32("x");
         a64::Gp y = cc.new_gp32("y");
-        lc.Load32(asBC_SWORDARG1(ip), x);
-        lc.Load32(asBC_SWORDARG2(ip), y);
+        lc.Load32(lhsOff, x);
+        lc.Load32(rhsOff, y);
         switch (inst.op) {
         case asBC_ADDi: cc.add(x, x, y); break;
         case asBC_SUBi: cc.sub(x, x, y); break;
@@ -155,16 +176,32 @@ EmitStatus EmitNumeric(A64EmitContext& ctx,
         case asBC_BSRA: cc.asr(x, x, y); break;
         default: break;
         }
-        lc.Store32(asBC_SWORDARG0(ip), x);
+        lc.Store32(dstOff, x);
         return EmitStatus::Success;
     }
 
     case asBC_ADDIi:
     case asBC_SUBIi:
     case asBC_MULIi: {
+        const int32_t dstOff = asBC_SWORDARG0(ip);
+        const int32_t srcOff = asBC_SWORDARG1(ip);
         const int32_t imm = asBC_INTARG(ip + 1);
+        const auto* dstR = lc.TryGp32(dstOff);
+        const auto* srcR = lc.TryGp32(srcOff);
+        if (dstR && srcR) {
+            if (inst.op == asBC_ADDIi) {
+                AddImm32(cc, *dstR, *srcR, imm);
+            } else if (inst.op == asBC_SUBIi) {
+                SubImm32(cc, *dstR, *srcR, imm);
+            } else {
+                a64::Gp c = cc.new_gp32("mulImm");
+                cc.mov(c, Imm(imm));
+                cc.mul(*dstR, *srcR, c);
+            }
+            return EmitStatus::Success;
+        }
         a64::Gp x = cc.new_gp32("x");
-        lc.Load32(asBC_SWORDARG1(ip), x);
+        lc.Load32(srcOff, x);
         if (inst.op == asBC_ADDIi) {
             AddImm32(cc, x, x, imm);
         } else if (inst.op == asBC_SUBIi) {
@@ -174,7 +211,7 @@ EmitStatus EmitNumeric(A64EmitContext& ctx,
             cc.mov(c, Imm(imm));
             cc.mul(x, x, c);
         }
-        lc.Store32(asBC_SWORDARG0(ip), x);
+        lc.Store32(dstOff, x);
         return EmitStatus::Success;
     }
 
@@ -183,6 +220,13 @@ EmitStatus EmitNumeric(A64EmitContext& ctx,
     case asBC_IncVi:
     case asBC_DecVi: {
         const int32_t off = asBC_SWORDARG0(ip);
+        if (const auto* r = lc.TryGp32(off)) {
+            if (inst.op == asBC_NEGi)       cc.neg(*r, *r);
+            else if (inst.op == asBC_BNOT)  cc.mvn(*r, *r);
+            else if (inst.op == asBC_IncVi) cc.add(*r, *r, 1);
+            else                            cc.sub(*r, *r, 1);
+            return EmitStatus::Success;
+        }
         a64::Gp v = cc.new_gp32("v");
         lc.Load32(off, v);
         if (inst.op == asBC_NEGi)       cc.neg(v, v);

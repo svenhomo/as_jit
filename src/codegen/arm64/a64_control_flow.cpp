@@ -161,15 +161,41 @@ EmitStatus EmitControlFlow(A64EmitContext& ctx,
     case asBC_JMPP: {
         a64::Gp sel = cc.new_gp32("jmpSel");
         ctx.locals.Load32(asBC_SWORDARG0(ip), sel);
-        uint32_t tableIdx = 0;
+        std::vector<Label> targets;
         const auto& insns = ctx.fa.decoded.instructions;
         for (size_t j = index + 1; j < insns.size(); ++j) {
             if (insns[j].op != asBC_JMP) break;
             const int32_t target = ctx.fa.decoded.BranchTargetIndex(j);
             if (target < 0) return EmitStatus::Error;
+            targets.push_back(ctx.labels[static_cast<size_t>(target)]);
+        }
+
+        if (targets.size() >= 5 && insns.size() < 8192) {
+            Label slow = cc.new_label();
+            CmpImmU32(cc, sel, static_cast<uint32_t>(targets.size()));
+            cc.b_hs(slow);
+
+            JumpAnnotation* ann = cc.new_jump_annotation();
+            for (const Label& lbl : targets) ann->add_label(lbl);
+            Label tableLabel = cc.new_label();
+            a64::Gp base = cc.new_gp64("jtBase");
+            a64::Gp delta = cc.new_gp64("jtDelta");
+            a64::Gp tgt = cc.new_gp64("jtTgt");
+            a64::Gp sel64 = cc.new_gp64("jtSel64");
+            cc.mov(sel64.w(), sel);
+            cc.adr(base, tableLabel);
+            cc.ldrsw(delta, a64::ptr(base, sel64, a64::lsl(2)));
+            cc.add(tgt, base, delta);
+            cc.br(tgt, ann);
+
+            cc.bind(slow);
+            ctx.jumpTables.push_back(PendingJumpTable{tableLabel, std::move(targets)});
+            return ctx.EmitHelperCall(inst, ip) ? EmitStatus::Success : EmitStatus::Error;
+        }
+
+        for (uint32_t tableIdx = 0; tableIdx < targets.size(); ++tableIdx) {
             CmpImmU32(cc, sel, tableIdx);
-            cc.b_eq(ctx.labels[static_cast<size_t>(target)]);
-            ++tableIdx;
+            cc.b_eq(targets[tableIdx]);
         }
         return ctx.EmitHelperCall(inst, ip) ? EmitStatus::Success : EmitStatus::Error;
     }

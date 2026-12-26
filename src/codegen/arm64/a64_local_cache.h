@@ -18,6 +18,11 @@ public:
 
     [[nodiscard]] bool Enabled() const noexcept { return plan_.enabled; }
 
+    [[nodiscard]] const asmjit::a64::Gp*  TryGp32(int32_t offset) const noexcept;
+    [[nodiscard]] const asmjit::a64::Gp*  TryGp64(int32_t offset) const noexcept;
+    [[nodiscard]] const asmjit::a64::Vec* TryFloat(int32_t offset) const noexcept;
+    [[nodiscard]] const asmjit::a64::Vec* TryDouble(int32_t offset) const noexcept;
+
     void LoadEntryFromFrame();
     void LoadAllFromFrame();
     void FlushAll();

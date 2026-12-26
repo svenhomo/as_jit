@@ -195,6 +195,7 @@ std::optional<CompiledArtifact> CompileTargetFunction(asmjit::JitRuntime& runtim
         .fp        = fp,
         .labels    = std::vector<Label>(req.analysis.decoded.instructions.size()),
         .exitLabel = cc.new_label(),
+        .jumpTables = {},
         .vrShadow  = {},
     };
 
@@ -219,6 +220,10 @@ std::optional<CompiledArtifact> CompileTargetFunction(asmjit::JitRuntime& runtim
                 i += simdSpan - 1;
                 continue;
             }
+        }
+        if (const size_t pushSpan = EmitCoalescedPushes(ctx, i); pushSpan > 0) {
+            i += pushSpan - 1;
+            continue;
         }
 
         const auto& inst = insns[i];
@@ -250,6 +255,14 @@ std::optional<CompiledArtifact> CompileTargetFunction(asmjit::JitRuntime& runtim
 
     cc.bind(ctx.exitLabel);
     cc.end_func();
+
+    for (const auto& jt : ctx.jumpTables) {
+        cc.align(AlignMode::kData, 4);
+        cc.bind(jt.tableLabel);
+        for (const Label& t : jt.targets) {
+            cc.embed_label_delta(t, jt.tableLabel, 4);
+        }
+    }
 
     if (cc.finalize() != Error::kOk) {
         if (logger) { std::fclose(logger->file()); }

@@ -5,6 +5,159 @@
 
 namespace asjit::codegen::x86be {
 
+namespace {
+
+int32_t PushBytesOf(const X86EmitContext& ctx, size_t idx) noexcept {
+    const auto op = ctx.fa.decoded.instructions[idx].op;
+    switch (op) {
+    case asBC_PshC4:
+    case asBC_PshV4:
+    case asBC_TYPEID:
+    case asBC_PshG4:
+        return 4;
+    case asBC_PshC8:
+    case asBC_PshV8:
+        return 8;
+    case asBC_PshVPtr:
+        return (ctx.fa.peephole.refCopySpan[idx] == 0) ? static_cast<int32_t>(bc::kPtrSize) : 0;
+    case asBC_PGA:
+    case asBC_OBJTYPE:
+    case asBC_FuncPtr:
+    case asBC_VAR:
+    case asBC_PSF:
+    case asBC_PshGPtr:
+    case asBC_PshNull:
+        return static_cast<int32_t>(bc::kPtrSize);
+    default:
+        return 0;
+    }
+}
+
+} // namespace
+
+size_t EmitCoalescedPushes(X86EmitContext& ctx, size_t index) {
+    using namespace asmjit;
+    const auto& insns = ctx.fa.decoded.instructions;
+    const size_t n = insns.size();
+    const int32_t firstBytes = PushBytesOf(ctx, index);
+    if (firstBytes == 0) return 0;
+
+    int32_t totalBytes = firstBytes;
+    size_t count = 1;
+    while (index + count < n && count < 12) {
+        const size_t cur = index + count;
+        if (ctx.fa.cfg.needsLabel[cur] || ctx.fa.peephole.refCopySkip[cur] ||
+            ctx.fa.peephole.skipByCmpFusion[cur]) {
+            break;
+        }
+        const int32_t b = PushBytesOf(ctx, cur);
+        if (b == 0) break;
+        totalBytes += b;
+        ++count;
+    }
+    if (count < 2) return 0;
+
+    auto& cc = ctx.cc;
+    const auto& lc = ctx.locals;
+    x86::Gp sp = cc.new_gp_ptr("csp");
+    ctx.LoadSp(sp);
+    cc.sub(sp, totalBytes);
+    ctx.StoreSp(sp);
+
+    // First push sits at highest offset (sp + totalBytes - b0); last push at [sp + 0].
+    int32_t cursor = totalBytes;
+    for (size_t k = 0; k < count; ++k) {
+        const size_t cur = index + k;
+        const asDWORD* ip = ctx.fa.decoded.IpOf(cur);
+        const auto op = insns[cur].op;
+        const int32_t b = PushBytesOf(ctx, cur);
+        cursor -= b;
+        switch (op) {
+        case asBC_PshC4:
+        case asBC_TYPEID:
+            cc.mov(x86::dword_ptr(sp, cursor), Imm(static_cast<int32_t>(asBC_DWORDARG(ip))));
+            break;
+        case asBC_PshV4: {
+            if (const auto* r = lc.TryGp32(asBC_SWORDARG0(ip))) {
+                cc.mov(x86::dword_ptr(sp, cursor), *r);
+            } else {
+                x86::Gp v = cc.new_gp32("pv");
+                lc.Load32(asBC_SWORDARG0(ip), v);
+                cc.mov(x86::dword_ptr(sp, cursor), v);
+            }
+            break;
+        }
+        case asBC_PshV8: {
+            if constexpr (kIs64) {
+                x86::Gp v = cc.new_gp64("pv64");
+                lc.Load64Gp(asBC_SWORDARG0(ip), v);
+                cc.mov(x86::qword_ptr(sp, cursor), v);
+            } else {
+                x86::Gp lo = cc.new_gp32("plo"), hi = cc.new_gp32("phi");
+                lc.Load64Split(asBC_SWORDARG0(ip), lo, hi);
+                cc.mov(x86::dword_ptr(sp, cursor), lo);
+                cc.mov(x86::dword_ptr(sp, cursor + 4), hi);
+            }
+            break;
+        }
+        case asBC_PshC8: {
+            const asQWORD imm = asBC_QWORDARG(ip);
+            if constexpr (kIs64) {
+                x86::Gp v = cc.new_gp64("pimm64");
+                cc.mov(v, Imm(static_cast<int64_t>(imm)));
+                cc.mov(x86::qword_ptr(sp, cursor), v);
+            } else {
+                cc.mov(x86::dword_ptr(sp, cursor), Imm(static_cast<int32_t>(static_cast<asDWORD>(imm))));
+                cc.mov(x86::dword_ptr(sp, cursor + 4), Imm(static_cast<int32_t>(static_cast<asDWORD>(imm >> 32))));
+            }
+            break;
+        }
+        case asBC_PshVPtr: {
+            x86::Gp v = cc.new_gp_ptr("pvptr");
+            lc.LoadPtr(asBC_SWORDARG0(ip), v);
+            cc.mov(ctx.PtrMem(sp, cursor), v);
+            break;
+        }
+        case asBC_PGA:
+        case asBC_OBJTYPE:
+        case asBC_FuncPtr:
+            ctx.StoreImmPtr(ctx.PtrMem(sp, cursor), reinterpret_cast<const void*>(asBC_PTRARG(ip)));
+            break;
+        case asBC_VAR:
+            cc.mov(ctx.PtrMem(sp, cursor), Imm(static_cast<intptr_t>(asBC_SWORDARG0(ip))));
+            break;
+        case asBC_PSF: {
+            x86::Gp addr = cc.new_gp_ptr("ppsf");
+            cc.lea(addr, x86::ptr(ctx.fp, -asBC_SWORDARG0(ip) * 4));
+            cc.mov(ctx.PtrMem(sp, cursor), addr);
+            break;
+        }
+        case asBC_PshG4: {
+            x86::Gp addr = cc.new_gp_ptr("pg4");
+            x86::Gp v = cc.new_gp32("pgv");
+            ctx.MovImmPtr(addr, reinterpret_cast<const void*>(asBC_PTRARG(ip)));
+            cc.mov(v, x86::dword_ptr(addr));
+            cc.mov(x86::dword_ptr(sp, cursor), v);
+            break;
+        }
+        case asBC_PshGPtr: {
+            x86::Gp addr = cc.new_gp_ptr("pgPtr");
+            x86::Gp v = cc.new_gp_ptr("pgv");
+            ctx.MovImmPtr(addr, reinterpret_cast<const void*>(asBC_PTRARG(ip)));
+            cc.mov(v, ctx.PtrMem(addr));
+            cc.mov(ctx.PtrMem(sp, cursor), v);
+            break;
+        }
+        case asBC_PshNull:
+            cc.mov(ctx.PtrMem(sp, cursor), 0);
+            break;
+        default:
+            break;
+        }
+    }
+    return count;
+}
+
 EmitStatus EmitStackAndMemory(X86EmitContext& ctx,
                               size_t index,
                               const bc::Instruction& inst,
@@ -207,9 +360,16 @@ EmitStatus EmitStackAndMemory(X86EmitContext& ctx,
     case asBC_SetV1:
     case asBC_SetV2:
     case asBC_SetV4: {
+        const int32_t off = asBC_SWORDARG0(ip);
+        const int32_t imm = static_cast<int32_t>(asBC_DWORDARG(ip));
+        if (const auto* r = lc.TryGp32(off)) {
+            if (imm == 0) cc.xor_(*r, *r);
+            else          cc.mov(*r, Imm(imm));
+            return EmitStatus::Success;
+        }
         x86::Gp v = cc.new_gp32("v");
-        cc.mov(v, Imm(static_cast<int32_t>(asBC_DWORDARG(ip))));
-        lc.Store32(asBC_SWORDARG0(ip), v);
+        cc.mov(v, Imm(imm));
+        lc.Store32(off, v);
         return EmitStatus::Success;
     }
     case asBC_SetV8: {

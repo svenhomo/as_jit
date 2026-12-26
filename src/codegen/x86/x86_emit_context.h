@@ -27,6 +27,11 @@ enum class EmitStatus : uint8_t {
     Error     = 2,
 };
 
+struct PendingJumpTable {
+    asmjit::Label              tableLabel;
+    std::vector<asmjit::Label> targets;
+};
+
 struct X86EmitContext {
     asmjit::x86::Compiler&            cc;
     const analysis::FunctionAnalysis& fa;
@@ -45,6 +50,7 @@ struct X86EmitContext {
 
     std::vector<asmjit::Label>        labels;
     asmjit::Label                     exitLabel;
+    std::vector<PendingJumpTable>     jumpTables;
 
     // Value-register forwarding state (Tier 2 only)
     asmjit::x86::Gp                   vrShadow;
@@ -136,6 +142,7 @@ struct X86EmitContext {
 void       EmitEntryDispatch(X86EmitContext& ctx);
 EmitStatus EmitControlFlow(X86EmitContext& ctx, size_t index, const bc::Instruction& inst, const asDWORD* ip);
 EmitStatus EmitStackAndMemory(X86EmitContext& ctx, size_t index, const bc::Instruction& inst, const asDWORD* ip);
+size_t     EmitCoalescedPushes(X86EmitContext& ctx, size_t index);
 EmitStatus EmitNumeric(X86EmitContext& ctx, size_t index, const bc::Instruction& inst, const asDWORD* ip);
 size_t     EmitSimdWindow(X86EmitContext& ctx, size_t index);
 EmitStatus EmitCalls(X86EmitContext& ctx, size_t index, const bc::Instruction& inst, const asDWORD* ip);

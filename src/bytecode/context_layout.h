@@ -66,8 +66,25 @@ inline constexpr uint32_t kDataVariableSpace = static_cast<uint32_t>(offsetof(as
 inline constexpr uint32_t kDataStackNeeded   = static_cast<uint32_t>(offsetof(asCScriptFunction::ScriptFunctionData, stackNeeded));
 inline constexpr uint32_t kDataJitFunction   = static_cast<uint32_t>(offsetof(asCScriptFunction::ScriptFunctionData, jitFunction));
 
-// asCScriptObject public layout (explicitly public in AngelScript for JIT compilers)
+// asCScriptObject layout (objType is public; refCount & gcFlag/hasRefCountReachedZero are protected)
 inline constexpr uint32_t kScriptObjTypeOff  = static_cast<uint32_t>(offsetof(asCScriptObject, objType));
+
+namespace detail {
+struct ScriptObjectLayoutProbe : asCScriptObject {
+    static constexpr uint32_t RefCountOff() noexcept {
+        return static_cast<uint32_t>(offsetof(ScriptObjectLayoutProbe, refCount));
+    }
+    static constexpr uint32_t DestructCalledOff() noexcept {
+        return static_cast<uint32_t>(offsetof(ScriptObjectLayoutProbe, isDestructCalled));
+    }
+};
+} // namespace detail
+
+static_assert(sizeof(asCAtomic) == 4, "asCAtomic must be 4 bytes");
+inline constexpr uint32_t kScriptObjRefCountOff = detail::ScriptObjectLayoutProbe::RefCountOff();
+inline constexpr uint32_t kScriptObjFlagsOff    = kScriptObjRefCountOff + 4u;
+static_assert(detail::ScriptObjectLayoutProbe::DestructCalledOff() == kScriptObjFlagsOff + 1u,
+              "gcFlag/hasRefCountReachedZero bitfields must occupy single byte between refCount and isDestructCalled");
 
 } // namespace asjit::bc
 

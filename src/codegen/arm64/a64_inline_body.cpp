@@ -33,6 +33,24 @@ bool EmitSimpleConstructorBody(A64EmitContext& ctx, asCScriptFunction* ctor, con
         if (off > 0 && static_cast<size_t>(off) < locs.size()) cc.mov(locs[static_cast<size_t>(off)], src);
         else Store32(cc, frame, -static_cast<int64_t>(off) * 4, src);
     };
+    auto load64 = [&](int32_t off, const a64::Gp& dstX) {
+        if (off > 1 && static_cast<size_t>(off) < locs.size()) {
+            cc.mov(dstX.w(), locs[static_cast<size_t>(off)]);
+            cc.bfi(dstX, locs[static_cast<size_t>(off - 1)].x(), 32, 32);
+        } else {
+            Load64(cc, frame, -static_cast<int64_t>(off) * 4, dstX);
+        }
+    };
+    auto store64 = [&](int32_t off, const a64::Gp& srcX) {
+        if (off > 1 && static_cast<size_t>(off) < locs.size()) {
+            cc.mov(locs[static_cast<size_t>(off)], srcX.w());
+            a64::Gp hi = cc.new_gp64("cHi");
+            cc.lsr(hi, srcX, 32);
+            cc.mov(locs[static_cast<size_t>(off - 1)], hi.w());
+        } else {
+            Store64(cc, frame, -static_cast<int64_t>(off) * 4, srcX);
+        }
+    };
 
     a64::Gp addr = cc.new_gp64("ctorAddr");
     for (asUINT off = 0; off < len;) {
@@ -42,19 +60,49 @@ bool EmitSimpleConstructorBody(A64EmitContext& ctx, asCScriptFunction* ctor, con
         switch (op) {
         case asBC_JitEntry:
             break;
+        case asBC_SetV1:
+        case asBC_SetV2:
         case asBC_SetV4: {
             a64::Gp v = cc.new_gp32("ctorImm");
             cc.mov(v, Imm(static_cast<uint32_t>(asBC_DWORDARG(ip))));
             store32(asBC_SWORDARG0(ip), v);
             break;
         }
+        case asBC_SetV8: {
+            a64::Gp v = cc.new_gp64("ctorImm8");
+            cc.mov(v, Imm(static_cast<int64_t>(asBC_QWORDARG(ip))));
+            store64(asBC_SWORDARG0(ip), v);
+            break;
+        }
+        case asBC_CpyVtoV4: {
+            a64::Gp v = cc.new_gp32("ctorCp");
+            load32(asBC_SWORDARG1(ip), v);
+            store32(asBC_SWORDARG0(ip), v);
+            break;
+        }
+        case asBC_CpyVtoV8: {
+            a64::Gp v = cc.new_gp64("ctorCp8");
+            load64(asBC_SWORDARG1(ip), v);
+            store64(asBC_SWORDARG0(ip), v);
+            break;
+        }
         case asBC_LoadThisR:
             cc.ldr(addr, a64::ptr(frame));
             if (const int32_t p = asBC_SWORDARG0(ip); p != 0) AddImm64(cc, addr, addr, p);
             break;
+        case asBC_WRTV1:
+        case asBC_WRTV2:
         case asBC_WRTV4: {
             a64::Gp v = cc.new_gp32("ctorVal");
             load32(asBC_SWORDARG0(ip), v);
+            if (op == asBC_WRTV1)      cc.strb(v, a64::ptr(addr));
+            else if (op == asBC_WRTV2) cc.strh(v, a64::ptr(addr));
+            else                       cc.str(v, a64::ptr(addr));
+            break;
+        }
+        case asBC_WRTV8: {
+            a64::Gp v = cc.new_gp64("ctorVal8");
+            load64(asBC_SWORDARG0(ip), v);
             cc.str(v, a64::ptr(addr));
             break;
         }
@@ -68,6 +116,12 @@ bool EmitSimpleConstructorBody(A64EmitContext& ctx, asCScriptFunction* ctor, con
             a64::Gp v = cc.new_gp32("ctorRd");
             cc.ldr(v, a64::ptr(addr));
             store32(asBC_SWORDARG0(ip), v);
+            break;
+        }
+        case asBC_RDR8: {
+            a64::Gp v = cc.new_gp64("ctorRd8");
+            cc.ldr(v, a64::ptr(addr));
+            store64(asBC_SWORDARG0(ip), v);
             break;
         }
         case asBC_ADDIi: {

@@ -9,6 +9,113 @@
 
 namespace asjit::codegen::a64be {
 
+namespace {
+
+bool EmitInlineAddRefScriptObject(A64EmitContext& ctx, const asmjit::a64::Gp& obj) {
+    using namespace asmjit;
+    auto& cc = ctx.cc;
+    Label slow = cc.new_label(), done = cc.new_label();
+    a64::Gp flags = cc.new_gp32("rcFlg");
+    a64::Gp addr = cc.new_gp64("rcAddr");
+    a64::Gp cur = cc.new_gp32("rcCur");
+    a64::Gp nxt = cc.new_gp32("rcNxt");
+    a64::Gp st = cc.new_gp32("rcSt");
+
+    Load8Z(cc, obj, bc::kScriptObjFlagsOff, flags);
+    cc.cbnz(flags, slow);
+    AddImm64(cc, addr, obj, bc::kScriptObjRefCountOff);
+    cc.ldaxr(cur, a64::ptr(addr));
+    cc.add(nxt, cur, 1);
+    cc.stlxr(st, nxt, a64::ptr(addr));
+    cc.cbz(st, done);
+
+    cc.bind(slow);
+    InvokeNode* inv = nullptr;
+    if (ctx.InvokePtrNoFlush(Out(inv), reinterpret_cast<const void*>(&bc::helpers::AddRefScriptObject),
+                             FuncSignature::build<void, void*>()) != Error::kOk) {
+        return false;
+    }
+    inv->set_arg(0, obj);
+    cc.bind(done);
+    return true;
+}
+
+bool EmitInlineReleaseScriptObject(A64EmitContext& ctx, const asmjit::a64::Gp& obj, const asDWORD* ip) {
+    using namespace asmjit;
+    auto& cc = ctx.cc;
+    Label slow = cc.new_label(), slowClr = cc.new_label(), done = cc.new_label();
+    a64::Gp flags = cc.new_gp32("rcFlg");
+    a64::Gp addr = cc.new_gp64("rcAddr");
+    a64::Gp cur = cc.new_gp32("rcCur");
+    a64::Gp nxt = cc.new_gp32("rcNxt");
+    a64::Gp st = cc.new_gp32("rcSt");
+
+    Load8Z(cc, obj, bc::kScriptObjFlagsOff, flags);
+    cc.cbnz(flags, slow);
+    AddImm64(cc, addr, obj, bc::kScriptObjRefCountOff);
+    cc.ldaxr(cur, a64::ptr(addr));
+    cc.cmp(cur, 1);
+    cc.b_ls(slowClr);
+    cc.sub(nxt, cur, 1);
+    cc.stlxr(st, nxt, a64::ptr(addr));
+    cc.cbz(st, done);
+    cc.b(slow);
+
+    cc.bind(slowClr);
+    cc.clrex();
+    cc.bind(slow);
+    ctx.StoreProgramPointer(ip);
+    InvokeNode* inv = nullptr;
+    if (ctx.InvokePtrNoFlush(Out(inv), reinterpret_cast<const void*>(&bc::helpers::ReleaseScriptObject),
+                             FuncSignature::build<void, void*>()) != Error::kOk) {
+        return false;
+    }
+    inv->set_arg(0, obj);
+    cc.bind(done);
+    return true;
+}
+
+bool EmitInlineRefCopyOrMove(A64EmitContext& ctx,
+                             const asmjit::a64::Gp& dstSlot,
+                             const asmjit::a64::Gp& srcObj,
+                             bool isFunc,
+                             const asDWORD* ip) {
+    using namespace asmjit;
+    auto& cc = ctx.cc;
+    if (isFunc) {
+        ctx.StoreProgramPointer(ip);
+        InvokeNode* inv = nullptr;
+        if (ctx.InvokePtrNoFlush(Out(inv), reinterpret_cast<const void*>(&bc::helpers::RefCopyScriptFunction),
+                                 FuncSignature::build<void, void**, void*>()) != Error::kOk) {
+            return false;
+        }
+        inv->set_arg(0, dstSlot);
+        inv->set_arg(1, srcObj);
+        return true;
+    }
+
+    a64::Gp oldObj = cc.new_gp64("rcOld");
+    Label done = cc.new_label(), skipAdd = cc.new_label(), skipRel = cc.new_label();
+    cc.ldr(oldObj, a64::ptr(dstSlot));
+    cc.cmp(oldObj, srcObj);
+    cc.b_eq(done);
+
+    cc.cbz(srcObj, skipAdd);
+    if (!EmitInlineAddRefScriptObject(ctx, srcObj)) return false;
+    cc.bind(skipAdd);
+
+    cc.str(srcObj, a64::ptr(dstSlot));
+
+    cc.cbz(oldObj, skipRel);
+    if (!EmitInlineReleaseScriptObject(ctx, oldObj, ip)) return false;
+    cc.bind(skipRel);
+
+    cc.bind(done);
+    return true;
+}
+
+} // namespace
+
 EmitStatus EmitObjects(A64EmitContext& ctx,
                        size_t index,
                        const bc::Instruction& inst,
@@ -25,31 +132,37 @@ EmitStatus EmitObjects(A64EmitContext& ctx,
             const int32_t srcOff = asBC_SWORDARG0(ip);
             const int32_t dstOff = asBC_SWORDARG0(copyIp);
 
-            a64::Gp srcSlot = cc.new_gp64("refSrcSlot");
-            a64::Gp dstSlot = cc.new_gp64("refDstSlot");
-            LeaFrame(cc, srcSlot, ctx.fp, srcOff);
-            LeaFrame(cc, dstSlot, ctx.fp, dstOff);
-            ctx.StoreProgramPointer(copyIp);
-
-            InvokeNode* inv = nullptr;
             if (span == 4) {
-                const auto helper = isFunc ? &bc::helpers::MoveScriptFunction : &bc::helpers::MoveScriptObject;
-                if (ctx.InvokePtrNoFlush(Out(inv), reinterpret_cast<const void*>(helper),
-                                         FuncSignature::build<void, void**, void**>()) != Error::kOk) {
-                    return EmitStatus::Error;
+                a64::Gp oldObj = cc.new_gp64("mvOld");
+                a64::Gp newObj = cc.new_gp64("mvNew");
+                Label skipRel = cc.new_label();
+                const int64_t dstDisp = -static_cast<int64_t>(dstOff) * 4;
+                const int64_t srcDisp = -static_cast<int64_t>(srcOff) * 4;
+                Load64(cc, ctx.fp, dstDisp, oldObj);
+                Load64(cc, ctx.fp, srcDisp, newObj);
+                Store64(cc, ctx.fp, dstDisp, newObj);
+                StoreZero64(cc, ctx.fp, srcDisp);
+                cc.cbz(oldObj, skipRel);
+                if (isFunc) {
+                    ctx.StoreProgramPointer(copyIp);
+                    InvokeNode* inv = nullptr;
+                    if (ctx.InvokePtrNoFlush(Out(inv), reinterpret_cast<const void*>(&bc::helpers::ReleaseScriptFunction),
+                                             FuncSignature::build<void, void*>()) != Error::kOk) {
+                        return EmitStatus::Error;
+                    }
+                    inv->set_arg(0, oldObj);
+                } else {
+                    if (!EmitInlineReleaseScriptObject(ctx, oldObj, copyIp)) return EmitStatus::Error;
                 }
-                inv->set_arg(0, dstSlot);
-                inv->set_arg(1, srcSlot);
+                cc.bind(skipRel);
             } else {
+                a64::Gp dstSlot = cc.new_gp64("refDstSlot");
                 a64::Gp srcObj = cc.new_gp64("refSrcObj");
-                cc.ldr(srcObj, a64::ptr(srcSlot));
-                const auto helper = isFunc ? &bc::helpers::RefCopyScriptFunction : &bc::helpers::RefCopyScriptObject;
-                if (ctx.InvokePtrNoFlush(Out(inv), reinterpret_cast<const void*>(helper),
-                                         FuncSignature::build<void, void**, void*>()) != Error::kOk) {
+                LeaFrame(cc, dstSlot, ctx.fp, dstOff);
+                Load64(cc, ctx.fp, -static_cast<int64_t>(srcOff) * 4, srcObj);
+                if (!EmitInlineRefCopyOrMove(ctx, dstSlot, srcObj, isFunc, copyIp)) {
                     return EmitStatus::Error;
                 }
-                inv->set_arg(0, dstSlot);
-                inv->set_arg(1, srcObj);
             }
             const auto& last = ctx.fa.decoded.instructions[index + span - 1];
             ctx.StoreProgramPointer(ctx.fa.decoded.bytecode.data() + last.off + last.size);
@@ -102,14 +215,17 @@ EmitStatus EmitObjects(A64EmitContext& ctx,
         Load64(cc, ctx.fp, disp, obj);
         cc.cbz(obj, done);
 
-        ctx.StoreProgramPointer(ip);
-        InvokeNode* inv = nullptr;
-        const auto relFn = isFunc ? &bc::helpers::ReleaseScriptFunction : &bc::helpers::ReleaseScriptObject;
-        if (ctx.InvokePtrNoFlush(Out(inv), reinterpret_cast<const void*>(relFn),
-                                 FuncSignature::build<void, void*>()) != Error::kOk) {
-            return EmitStatus::Error;
+        if (isFunc) {
+            ctx.StoreProgramPointer(ip);
+            InvokeNode* inv = nullptr;
+            if (ctx.InvokePtrNoFlush(Out(inv), reinterpret_cast<const void*>(&bc::helpers::ReleaseScriptFunction),
+                                     FuncSignature::build<void, void*>()) != Error::kOk) {
+                return EmitStatus::Error;
+            }
+            inv->set_arg(0, obj);
+        } else {
+            if (!EmitInlineReleaseScriptObject(ctx, obj, ip)) return EmitStatus::Error;
         }
-        inv->set_arg(0, obj);
         StoreZero64(cc, ctx.fp, disp);
         cc.bind(done);
         ctx.StoreProgramPointer(ip + inst.size);
@@ -179,16 +295,9 @@ EmitStatus EmitObjects(A64EmitContext& ctx,
             LeaFrame(cc, dst, ctx.fp, asBC_SWORDARG0(ip));
         }
         cc.ldr(src, a64::ptr(sp));
-        ctx.StoreProgramPointer(ip);
-
-        InvokeNode* inv = nullptr;
-        const auto fn = isFunc ? &bc::helpers::RefCopyScriptFunction : &bc::helpers::RefCopyScriptObject;
-        if (ctx.InvokePtrNoFlush(Out(inv), reinterpret_cast<const void*>(fn),
-                                 FuncSignature::build<void, void**, void*>()) != Error::kOk) {
+        if (!EmitInlineRefCopyOrMove(ctx, dst, src, isFunc, ip)) {
             return EmitStatus::Error;
         }
-        inv->set_arg(0, dst);
-        inv->set_arg(1, src);
         ctx.StoreProgramPointer(ip + inst.size);
         return EmitStatus::Success;
     }

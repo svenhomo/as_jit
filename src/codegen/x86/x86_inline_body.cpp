@@ -31,6 +31,26 @@ bool EmitSimpleConstructorBody(X86EmitContext& ctx, asCScriptFunction* ctor, con
         if (off > 0 && static_cast<size_t>(off) < locs.size()) cc.mov(locs[static_cast<size_t>(off)], src);
         else cc.mov(x86::dword_ptr(frame, -off * 4), src);
     };
+    auto load64 = [&](int32_t off, const x86::Vec& dst) {
+        if (off > 1 && static_cast<size_t>(off) < locs.size()) {
+            x86::Vec hi = cc.new_xmm("cHi");
+            cc.movd(dst, locs[static_cast<size_t>(off)]);
+            cc.movd(hi, locs[static_cast<size_t>(off - 1)]);
+            cc.punpckldq(dst, hi);
+        } else {
+            cc.movq(dst, x86::qword_ptr(frame, -off * 4));
+        }
+    };
+    auto store64 = [&](int32_t off, const x86::Vec& src) {
+        if (off > 1 && static_cast<size_t>(off) < locs.size()) {
+            x86::Vec hi = cc.new_xmm("cHi");
+            cc.movd(locs[static_cast<size_t>(off)], src);
+            cc.pshufd(hi, src, 1);
+            cc.movd(locs[static_cast<size_t>(off - 1)], hi);
+        } else {
+            cc.movq(x86::qword_ptr(frame, -off * 4), src);
+        }
+    };
 
     x86::Gp addr = cc.new_gp_ptr("ctorAddr");
     for (asUINT off = 0; off < len;) {
@@ -40,20 +60,54 @@ bool EmitSimpleConstructorBody(X86EmitContext& ctx, asCScriptFunction* ctor, con
         switch (op) {
         case asBC_JitEntry:
             break;
+        case asBC_SetV1:
+        case asBC_SetV2:
         case asBC_SetV4: {
             x86::Gp v = cc.new_gp32("ctorImm");
             cc.mov(v, Imm(static_cast<int32_t>(asBC_DWORDARG(ip))));
             store32(asBC_SWORDARG0(ip), v);
             break;
         }
+        case asBC_SetV8: {
+            const asQWORD imm = asBC_QWORDARG(ip);
+            const int32_t slot = asBC_SWORDARG0(ip);
+            x86::Gp lo = cc.new_gp32("cLo"), hi = cc.new_gp32("cHi");
+            cc.mov(lo, Imm(static_cast<int32_t>(static_cast<asDWORD>(imm))));
+            cc.mov(hi, Imm(static_cast<int32_t>(static_cast<asDWORD>(imm >> 32))));
+            store32(slot, lo);
+            store32(slot - 1, hi);
+            break;
+        }
+        case asBC_CpyVtoV4: {
+            x86::Gp v = cc.new_gp32("ctorCp");
+            load32(asBC_SWORDARG1(ip), v);
+            store32(asBC_SWORDARG0(ip), v);
+            break;
+        }
+        case asBC_CpyVtoV8: {
+            x86::Vec v = cc.new_xmm("ctorCp8");
+            load64(asBC_SWORDARG1(ip), v);
+            store64(asBC_SWORDARG0(ip), v);
+            break;
+        }
         case asBC_LoadThisR:
             cc.mov(addr, ctx.PtrMem(frame));
             if (const int32_t p = asBC_SWORDARG0(ip); p != 0) cc.add(addr, p);
             break;
+        case asBC_WRTV1:
+        case asBC_WRTV2:
         case asBC_WRTV4: {
             x86::Gp v = cc.new_gp32("ctorVal");
             load32(asBC_SWORDARG0(ip), v);
-            cc.mov(x86::dword_ptr(addr), v);
+            if (op == asBC_WRTV1)      cc.mov(x86::byte_ptr(addr), v.r8());
+            else if (op == asBC_WRTV2) cc.mov(x86::word_ptr(addr), v.r16());
+            else                       cc.mov(x86::dword_ptr(addr), v);
+            break;
+        }
+        case asBC_WRTV8: {
+            x86::Vec v = cc.new_xmm("ctorVal8");
+            load64(asBC_SWORDARG0(ip), v);
+            cc.movq(x86::qword_ptr(addr), v);
             break;
         }
         case asBC_LoadRObjR: {
@@ -66,6 +120,12 @@ bool EmitSimpleConstructorBody(X86EmitContext& ctx, asCScriptFunction* ctor, con
             x86::Gp v = cc.new_gp32("ctorRd");
             cc.mov(v, x86::dword_ptr(addr));
             store32(asBC_SWORDARG0(ip), v);
+            break;
+        }
+        case asBC_RDR8: {
+            x86::Vec v = cc.new_xmm("ctorRd8");
+            cc.movq(v, x86::qword_ptr(addr));
+            store64(asBC_SWORDARG0(ip), v);
             break;
         }
         case asBC_ADDIi: {

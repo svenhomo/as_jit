@@ -163,15 +163,44 @@ EmitStatus EmitControlFlow(X86EmitContext& ctx,
     case asBC_JMPP: {
         x86::Gp sel = cc.new_gp32("jmpSel");
         ctx.locals.Load32(asBC_SWORDARG0(ip), sel);
-        uint32_t tableIdx = 0;
+        std::vector<Label> targets;
         const auto& insns = ctx.fa.decoded.instructions;
         for (size_t j = index + 1; j < insns.size(); ++j) {
             if (insns[j].op != asBC_JMP) break;
             const int32_t target = ctx.fa.decoded.BranchTargetIndex(j);
             if (target < 0) return EmitStatus::Error;
+            targets.push_back(ctx.labels[static_cast<size_t>(target)]);
+        }
+
+        if (targets.size() >= 5) {
+            Label slow = cc.new_label();
+            cc.cmp(sel, Imm(static_cast<uint32_t>(targets.size())));
+            cc.jae(slow);
+
+            JumpAnnotation* ann = cc.new_jump_annotation();
+            for (const Label& lbl : targets) ann->add_label(lbl);
+            Label tableLabel = cc.new_label();
+            x86::Gp base = cc.new_gp_ptr("jtBase");
+            x86::Gp tgt = cc.new_gp_ptr("jtTgt");
+            cc.lea(base, x86::ptr(tableLabel));
+            if constexpr (kIs64) {
+                x86::Gp sel64 = cc.new_gp64("jtSel64");
+                cc.mov(sel64.r32(), sel);
+                cc.movsxd(tgt, x86::dword_ptr(base, sel64, 2));
+            } else {
+                cc.mov(tgt, x86::dword_ptr(base, sel, 2));
+            }
+            cc.add(tgt, base);
+            cc.jmp(tgt, ann);
+
+            cc.bind(slow);
+            ctx.jumpTables.push_back(PendingJumpTable{tableLabel, std::move(targets)});
+            return ctx.EmitHelperCall(inst, ip) ? EmitStatus::Success : EmitStatus::Error;
+        }
+
+        for (uint32_t tableIdx = 0; tableIdx < targets.size(); ++tableIdx) {
             cc.cmp(sel, Imm(static_cast<int32_t>(tableIdx)));
-            cc.je(ctx.labels[static_cast<size_t>(target)]);
-            ++tableIdx;
+            cc.je(targets[tableIdx]);
         }
         return ctx.EmitHelperCall(inst, ip) ? EmitStatus::Success : EmitStatus::Error;
     }

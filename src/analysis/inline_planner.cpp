@@ -27,14 +27,23 @@ bool IsSimpleConstructor(asCScriptFunction* fn) noexcept {
         const asDWORD* ip = bc + off;
         const auto op = static_cast<asEBCInstr>(*ip & 0xFFu);
         const int sz = bc::BcSize(op);
-        if (sz <= 0 || sawRet || ++ops > 16) return false;
+        if (sz <= 0 || sawRet || ++ops > 32) return false;
         switch (op) {
         case asBC_JitEntry:
+        case asBC_SetV1:
+        case asBC_SetV2:
         case asBC_SetV4:
+        case asBC_SetV8:
+        case asBC_CpyVtoV4:
+        case asBC_CpyVtoV8:
         case asBC_LoadThisR:
+        case asBC_WRTV1:
+        case asBC_WRTV2:
         case asBC_WRTV4:
+        case asBC_WRTV8:
         case asBC_LoadRObjR:
         case asBC_RDR4:
+        case asBC_RDR8:
         case asBC_ADDIi:
             break;
         case asBC_RET:

@@ -24,6 +24,11 @@ public:
     [[nodiscard]] bool Enabled() const noexcept { return plan_.enabled; }
     [[nodiscard]] bool IsCached(int32_t offset) const noexcept { return plan_.IsOffsetCached(offset); }
 
+    [[nodiscard]] const asmjit::x86::Gp*  TryGp32(int32_t offset) const noexcept;
+    [[nodiscard]] const asmjit::x86::Gp*  TryGp64(int32_t offset) const noexcept;
+    [[nodiscard]] const asmjit::x86::Vec* TryFloat(int32_t offset) const noexcept;
+    [[nodiscard]] const asmjit::x86::Vec* TryDouble(int32_t offset) const noexcept;
+
     void Load32(int32_t offset, const asmjit::x86::Gp& dst) const;
     void Store32(int32_t offset, const asmjit::x86::Gp& src) const;
 

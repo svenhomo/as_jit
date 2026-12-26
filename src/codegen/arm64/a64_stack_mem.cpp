@@ -5,6 +5,150 @@
 
 namespace asjit::codegen::a64be {
 
+namespace {
+
+int32_t PushBytesOf(const A64EmitContext& ctx, size_t idx) noexcept {
+    const auto op = ctx.fa.decoded.instructions[idx].op;
+    switch (op) {
+    case asBC_PshC4:
+    case asBC_PshV4:
+    case asBC_TYPEID:
+    case asBC_PshG4:
+        return 4;
+    case asBC_PshC8:
+    case asBC_PshV8:
+    case asBC_PGA:
+    case asBC_OBJTYPE:
+    case asBC_FuncPtr:
+    case asBC_VAR:
+    case asBC_PSF:
+    case asBC_PshGPtr:
+    case asBC_PshNull:
+        return 8;
+    case asBC_PshVPtr:
+        return (ctx.fa.peephole.refCopySpan[idx] == 0) ? 8 : 0;
+    default:
+        return 0;
+    }
+}
+
+} // namespace
+
+size_t EmitCoalescedPushes(A64EmitContext& ctx, size_t index) {
+    using namespace asmjit;
+    const auto& insns = ctx.fa.decoded.instructions;
+    const size_t n = insns.size();
+    const int32_t firstBytes = PushBytesOf(ctx, index);
+    if (firstBytes == 0) return 0;
+
+    int32_t totalBytes = firstBytes;
+    size_t count = 1;
+    while (index + count < n && count < 12) {
+        const size_t cur = index + count;
+        if (ctx.fa.cfg.needsLabel[cur] || ctx.fa.peephole.refCopySkip[cur] ||
+            ctx.fa.peephole.skipByCmpFusion[cur]) {
+            break;
+        }
+        const int32_t b = PushBytesOf(ctx, cur);
+        if (b == 0) break;
+        totalBytes += b;
+        ++count;
+    }
+    if (count < 2) return 0;
+
+    auto& cc = ctx.cc;
+    const auto& lc = ctx.locals;
+    a64::Gp sp = cc.new_gp64("csp");
+    ctx.LoadSp(sp);
+    SubImm64(cc, sp, sp, totalBytes);
+    ctx.StoreSp(sp);
+
+    int32_t cursor = totalBytes;
+    for (size_t k = 0; k < count; ++k) {
+        const size_t cur = index + k;
+        const asDWORD* ip = ctx.fa.decoded.IpOf(cur);
+        const auto op = insns[cur].op;
+        const int32_t b = PushBytesOf(ctx, cur);
+        cursor -= b;
+        switch (op) {
+        case asBC_PshC4:
+        case asBC_TYPEID: {
+            a64::Gp v = cc.new_gp32("pimm");
+            cc.mov(v, Imm(static_cast<uint32_t>(asBC_DWORDARG(ip))));
+            Store32(cc, sp, cursor, v);
+            break;
+        }
+        case asBC_PshV4: {
+            if (const auto* r = lc.TryGp32(asBC_SWORDARG0(ip))) {
+                Store32(cc, sp, cursor, *r);
+            } else {
+                a64::Gp v = cc.new_gp32("pv");
+                lc.Load32(asBC_SWORDARG0(ip), v);
+                Store32(cc, sp, cursor, v);
+            }
+            break;
+        }
+        case asBC_PshV8: {
+            a64::Gp v = cc.new_gp64("pv64");
+            lc.Load64Gp(asBC_SWORDARG0(ip), v);
+            Store64(cc, sp, cursor, v);
+            break;
+        }
+        case asBC_PshC8: {
+            a64::Gp v = cc.new_gp64("pimm64");
+            cc.mov(v, Imm(static_cast<int64_t>(asBC_QWORDARG(ip))));
+            Store64(cc, sp, cursor, v);
+            break;
+        }
+        case asBC_PshVPtr: {
+            a64::Gp v = cc.new_gp64("pvptr");
+            lc.LoadPtr(asBC_SWORDARG0(ip), v);
+            Store64(cc, sp, cursor, v);
+            break;
+        }
+        case asBC_PGA:
+        case asBC_OBJTYPE:
+        case asBC_FuncPtr:
+            StoreImmPtr(cc, sp, cursor, reinterpret_cast<const void*>(asBC_PTRARG(ip)));
+            break;
+        case asBC_VAR: {
+            a64::Gp v = cc.new_gp64("pvar");
+            cc.mov(v, Imm(static_cast<int64_t>(asBC_SWORDARG0(ip))));
+            Store64(cc, sp, cursor, v);
+            break;
+        }
+        case asBC_PSF: {
+            a64::Gp addr = cc.new_gp64("ppsf");
+            LeaFrame(cc, addr, ctx.fp, asBC_SWORDARG0(ip));
+            Store64(cc, sp, cursor, addr);
+            break;
+        }
+        case asBC_PshG4: {
+            a64::Gp addr = cc.new_gp64("pg4");
+            a64::Gp v = cc.new_gp32("pgv");
+            MovImmPtr(cc, addr, reinterpret_cast<const void*>(asBC_PTRARG(ip)));
+            cc.ldr(v, a64::ptr(addr));
+            Store32(cc, sp, cursor, v);
+            break;
+        }
+        case asBC_PshGPtr: {
+            a64::Gp addr = cc.new_gp64("pgPtr");
+            a64::Gp v = cc.new_gp64("pgv");
+            MovImmPtr(cc, addr, reinterpret_cast<const void*>(asBC_PTRARG(ip)));
+            cc.ldr(v, a64::ptr(addr));
+            Store64(cc, sp, cursor, v);
+            break;
+        }
+        case asBC_PshNull:
+            StoreZero64(cc, sp, cursor);
+            break;
+        default:
+            break;
+        }
+    }
+    return count;
+}
+
 EmitStatus EmitStackAndMemory(A64EmitContext& ctx,
                               size_t index,
                               const bc::Instruction& inst,
@@ -197,9 +341,15 @@ EmitStatus EmitStackAndMemory(A64EmitContext& ctx,
     case asBC_SetV1:
     case asBC_SetV2:
     case asBC_SetV4: {
+        const int32_t off = asBC_SWORDARG0(ip);
+        const uint32_t imm = static_cast<uint32_t>(asBC_DWORDARG(ip));
+        if (const auto* r = lc.TryGp32(off)) {
+            cc.mov(*r, Imm(imm));
+            return EmitStatus::Success;
+        }
         a64::Gp v = cc.new_gp32("v");
-        cc.mov(v, Imm(static_cast<uint32_t>(asBC_DWORDARG(ip))));
-        lc.Store32(asBC_SWORDARG0(ip), v);
+        cc.mov(v, Imm(imm));
+        lc.Store32(off, v);
         return EmitStatus::Success;
     }
     case asBC_SetV8: {
