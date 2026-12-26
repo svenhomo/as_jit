@@ -6,6 +6,7 @@
 #include <as_callfunc.h>
 #include <as_scriptengine.h>
 #include <as_scriptfunction.h>
+#include <as_texts.h>
 
 namespace asjit::codegen::a64be {
 
@@ -171,22 +172,35 @@ EmitStatus EmitGuardedInlineCall(A64EmitContext& ctx,
     if (isVirtual) {
         a64::Gp sp = cc.new_gp64("vSp");
         a64::Gp obj = cc.new_gp64("vObj");
-        a64::Gp matched = cc.new_gp32("vMatch");
+        a64::Gp objType = cc.new_gp64("vType");
+        a64::Gp expType = cc.new_gp64("vExpType");
         ctx.LoadSp(sp);
         cc.ldr(obj, a64::ptr(sp));
         cc.cbz(obj, slow);
 
-        InvokeNode* guard = nullptr;
-        if (ctx.InvokePtrNoFlush(Out(guard), reinterpret_cast<const void*>(&bc::helpers::MatchesVirtualMethod),
-                                 FuncSignature::build<bool, void*, int, asCScriptFunction*>()) != Error::kOk) {
-            return EmitStatus::Error;
+        // 2-instruction inline exact-type guard
+        Load64(cc, obj, bc::kScriptObjTypeOff, objType);
+        MovImmPtr(cc, expType, plan.target->objectType);
+        cc.cmp(objType, expType);
+        if (plan.virtualSlot >= 0) {
+            Label guardOk = cc.new_label();
+            cc.b_eq(guardOk);
+            a64::Gp matched = cc.new_gp32("vMatch");
+            InvokeNode* guard = nullptr;
+            if (ctx.InvokePtrNoFlush(Out(guard), reinterpret_cast<const void*>(&bc::helpers::MatchesVirtualMethod),
+                                     FuncSignature::build<bool, void*, int, asCScriptFunction*>()) != Error::kOk) {
+                return EmitStatus::Error;
+            }
+            guard->set_arg(0, obj);
+            guard->set_arg(1, Imm(plan.virtualSlot));
+            guard->set_arg(2, Imm(reinterpret_cast<intptr_t>(plan.target)));
+            guard->set_ret(0, matched);
+            cc.uxtb(matched, matched);
+            cc.cbz(matched, slow);
+            cc.bind(guardOk);
+        } else {
+            cc.b_ne(slow);
         }
-        guard->set_arg(0, obj);
-        guard->set_arg(1, Imm(plan.virtualSlot));
-        guard->set_arg(2, Imm(reinterpret_cast<intptr_t>(plan.target)));
-        guard->set_ret(0, matched);
-        cc.uxtb(matched, matched);
-        cc.cbz(matched, slow);
         ctx.devirtCount++;
     } else if (isIndirect) {
         a64::Gp actual = cc.new_gp64("indFn");
@@ -584,6 +598,81 @@ EmitStatus EmitCalls(A64EmitContext& ctx,
         }
         cc.cbnz(finRes, ctx.exitLabel);
         cc.bind(done);
+        return EmitStatus::Success;
+    }
+
+    case asBC_Thiscall1: {
+        asCScriptFunction* target = ctx.engine->scriptFunctions[asBC_INTARG(ip)];
+        const auto fastThis1 = bc::helpers::GetFastThisCall1Helper(target);
+        if (!fastThis1) {
+            return EmitStatus::Unhandled;
+        }
+
+        a64::Gp sp = cc.new_gp64("tcSp");
+        a64::Gp obj = cc.new_gp64("tcObj");
+        a64::Gp arg = cc.new_gp32("tcArg");
+        a64::Gp retPtr = cc.new_gp64("tcRet");
+        Label nonNull = cc.new_label();
+        Label noSusp = cc.new_label();
+
+        ctx.LoadSp(sp);
+        cc.ldr(obj, a64::ptr(sp));
+        cc.cbnz(obj, nonNull);
+        if (!ctx.EmitInternalException(index, ip, TXT_NULL_POINTER_ACCESS)) return EmitStatus::Error;
+
+        cc.bind(nonNull);
+        Load32(cc, sp, 8, arg);
+        cc.add(sp, sp, 12);
+        ctx.StoreSp(sp);
+        ctx.StoreProgramPointer(ip);
+
+        InvokeNode* inv = nullptr;
+        if (ctx.InvokePtrNoFlush(Out(inv), reinterpret_cast<const void*>(fastThis1),
+                                 FuncSignature::build<void*, asSVMRegisters*, asCScriptFunction*, void*, int>()) != Error::kOk) {
+            return EmitStatus::Error;
+        }
+        inv->set_arg(0, ctx.regs);
+        inv->set_arg(1, Imm(reinterpret_cast<intptr_t>(target)));
+        inv->set_arg(2, obj);
+        inv->set_arg(3, arg);
+        inv->set_ret(0, retPtr);
+
+        ctx.StoreProgramPointer(ip + inst.size);
+
+        a64::Gp susp = cc.new_gp32("tcSusp");
+        Load8Z(cc, ctx.regs, bc::kRegDoProcessSuspend, susp);
+        cc.cbz(susp, noSusp);
+
+        Store64(cc, ctx.regs, bc::kRegValueRegister, retPtr);
+        InvokeNode* fin = nullptr;
+        const int32_t catchTgt = ctx.fa.catches.catchTarget[index];
+        if (catchTgt >= 0) {
+            if (ctx.SafeInvokePtr(Out(fin), reinterpret_cast<const void*>(&bc::helpers::FinishSystemCallAt),
+                                  FuncSignature::build<int, asSVMRegisters*, asCScriptFunction*,
+                                                       const asSTryCatchInfo*, int>()) != Error::kOk) {
+                return EmitStatus::Error;
+            }
+            fin->set_arg(0, ctx.regs);
+            fin->set_arg(1, Imm(reinterpret_cast<intptr_t>(ctx.fn)));
+            fin->set_arg(2, Imm(reinterpret_cast<intptr_t>(ctx.fa.catches.catchInfo[index])));
+            fin->set_arg(3, Imm(ctx.fa.catches.catchNeedsCleanup[index]));
+        } else {
+            if (ctx.SafeInvokePtr(Out(fin), reinterpret_cast<const void*>(&bc::helpers::FinishSystemCall),
+                                  FuncSignature::build<int, asSVMRegisters*>()) != Error::kOk) {
+                return EmitStatus::Error;
+            }
+            fin->set_arg(0, ctx.regs);
+        }
+        a64::Gp finRes = cc.new_gp32("tcFinRes");
+        fin->set_ret(0, finRes);
+        if (catchTgt >= 0) {
+            CmpImm32(cc, finRes, bc::kJitBcCaught);
+            cc.b_eq(ctx.labels[static_cast<size_t>(catchTgt)]);
+        }
+        cc.cbnz(finRes, ctx.exitLabel);
+
+        cc.bind(noSusp);
+        ctx.StoreVrPtr(retPtr);
         return EmitStatus::Success;
     }
 

@@ -6,6 +6,7 @@
 #include <as_callfunc.h>
 #include <as_scriptengine.h>
 #include <as_scriptfunction.h>
+#include <as_texts.h>
 
 namespace asjit::codegen::x86be {
 
@@ -174,23 +175,36 @@ EmitStatus EmitGuardedInlineCall(X86EmitContext& ctx,
     if (isVirtual) {
         x86::Gp sp = cc.new_gp_ptr("vSp");
         x86::Gp obj = cc.new_gp_ptr("vObj");
-        x86::Gp matched = cc.new_gp32("vMatch");
+        x86::Gp objType = cc.new_gp_ptr("vType");
+        x86::Gp expType = cc.new_gp_ptr("vExpType");
         ctx.LoadSp(sp);
         cc.mov(obj, ctx.PtrMem(sp));
         cc.test(obj, obj);
         cc.jz(slow);
 
-        InvokeNode* guard = nullptr;
-        if (ctx.InvokeNoFlush(Out(guard), Imm(reinterpret_cast<intptr_t>(&bc::helpers::MatchesVirtualMethod)),
-                              FuncSignature::build<bool, void*, int, asCScriptFunction*>()) != Error::kOk) {
-            return EmitStatus::Error;
+        // 2-instruction inline exact-type guard (skips C++ MatchesVirtualMethod in 99.9% of monomorphic calls)
+        cc.mov(objType, ctx.PtrMem(obj, bc::kScriptObjTypeOff));
+        ctx.MovImmPtr(expType, plan.target->objectType);
+        cc.cmp(objType, expType);
+        if (plan.virtualSlot >= 0) {
+            Label guardOk = cc.new_label();
+            cc.je(guardOk);
+            x86::Gp matched = cc.new_gp32("vMatch");
+            InvokeNode* guard = nullptr;
+            if (ctx.InvokeNoFlush(Out(guard), Imm(reinterpret_cast<intptr_t>(&bc::helpers::MatchesVirtualMethod)),
+                                  FuncSignature::build<bool, void*, int, asCScriptFunction*>()) != Error::kOk) {
+                return EmitStatus::Error;
+            }
+            guard->set_arg(0, obj);
+            guard->set_arg(1, Imm(plan.virtualSlot));
+            guard->set_arg(2, Imm(reinterpret_cast<intptr_t>(plan.target)));
+            guard->set_ret(0, matched);
+            cc.test(matched.r8(), matched.r8());
+            cc.jz(slow);
+            cc.bind(guardOk);
+        } else {
+            cc.jne(slow);
         }
-        guard->set_arg(0, obj);
-        guard->set_arg(1, Imm(plan.virtualSlot));
-        guard->set_arg(2, Imm(reinterpret_cast<intptr_t>(plan.target)));
-        guard->set_ret(0, matched);
-        cc.test(matched.r8(), matched.r8());
-        cc.jz(slow);
         ctx.devirtCount++;
     } else if (isIndirect) {
         x86::Gp actual = cc.new_gp_ptr("indFn");
@@ -603,6 +617,83 @@ EmitStatus EmitCalls(X86EmitContext& ctx,
         cc.test(finRes, finRes);
         cc.jnz(ctx.exitLabel);
         cc.bind(done);
+        return EmitStatus::Success;
+    }
+
+    case asBC_Thiscall1: {
+        asCScriptFunction* target = ctx.engine->scriptFunctions[asBC_INTARG(ip)];
+        const auto fastThis1 = bc::helpers::GetFastThisCall1Helper(target);
+        if (!fastThis1) {
+            return EmitStatus::Unhandled;
+        }
+
+        x86::Gp sp = cc.new_gp_ptr("tcSp");
+        x86::Gp obj = cc.new_gp_ptr("tcObj");
+        x86::Gp arg = cc.new_gp32("tcArg");
+        x86::Gp retPtr = cc.new_gp_ptr("tcRet");
+        Label nonNull = cc.new_label();
+        Label noSusp = cc.new_label();
+
+        ctx.LoadSp(sp);
+        cc.mov(obj, ctx.PtrMem(sp));
+        cc.test(obj, obj);
+        cc.jnz(nonNull);
+        if (!ctx.EmitInternalException(index, ip, TXT_NULL_POINTER_ACCESS)) return EmitStatus::Error;
+
+        cc.bind(nonNull);
+        cc.mov(arg, x86::dword_ptr(sp, static_cast<int32_t>(bc::kPtrSize)));
+        cc.add(sp, static_cast<int32_t>(bc::kPtrSize + 4));
+        ctx.StoreSp(sp);
+        ctx.StoreImmPtr(ctx.PtrMem(ctx.regs, bc::kRegProgramPointer), ip);
+
+        InvokeNode* inv = nullptr;
+        if (ctx.InvokeNoFlush(Out(inv), Imm(reinterpret_cast<intptr_t>(fastThis1)),
+                              FuncSignature::build<void*, asSVMRegisters*, asCScriptFunction*, void*, int>()) != Error::kOk) {
+            return EmitStatus::Error;
+        }
+        inv->set_arg(0, ctx.regs);
+        inv->set_arg(1, Imm(reinterpret_cast<intptr_t>(target)));
+        inv->set_arg(2, obj);
+        inv->set_arg(3, arg);
+        inv->set_ret(0, retPtr);
+
+        ctx.StoreImmPtr(ctx.PtrMem(ctx.regs, bc::kRegProgramPointer), ip + inst.size);
+
+        cc.cmp(x86::byte_ptr(ctx.regs, bc::kRegDoProcessSuspend), 0);
+        cc.je(noSusp);
+
+        // Cold path: materialize valueRegister before FinishSystemCall / suspend / catch
+        cc.mov(ctx.PtrMem(ctx.regs, bc::kRegValueRegister), retPtr);
+        InvokeNode* fin = nullptr;
+        const int32_t catchTgt = ctx.fa.catches.catchTarget[index];
+        if (catchTgt >= 0) {
+            if (ctx.SafeInvoke(Out(fin), Imm(reinterpret_cast<intptr_t>(&bc::helpers::FinishSystemCallAt)),
+                               FuncSignature::build<int, asSVMRegisters*, asCScriptFunction*,
+                                                    const asSTryCatchInfo*, int>()) != Error::kOk) {
+                return EmitStatus::Error;
+            }
+            fin->set_arg(0, ctx.regs);
+            fin->set_arg(1, Imm(reinterpret_cast<intptr_t>(ctx.fn)));
+            fin->set_arg(2, Imm(reinterpret_cast<intptr_t>(ctx.fa.catches.catchInfo[index])));
+            fin->set_arg(3, Imm(ctx.fa.catches.catchNeedsCleanup[index]));
+        } else {
+            if (ctx.SafeInvoke(Out(fin), Imm(reinterpret_cast<intptr_t>(&bc::helpers::FinishSystemCall)),
+                               FuncSignature::build<int, asSVMRegisters*>()) != Error::kOk) {
+                return EmitStatus::Error;
+            }
+            fin->set_arg(0, ctx.regs);
+        }
+        x86::Gp finRes = cc.new_gp32("tcFinRes");
+        fin->set_ret(0, finRes);
+        if (catchTgt >= 0) {
+            cc.cmp(finRes, bc::kJitBcCaught);
+            cc.je(ctx.labels[static_cast<size_t>(catchTgt)]);
+        }
+        cc.test(finRes, finRes);
+        cc.jnz(ctx.exitLabel);
+
+        cc.bind(noSusp);
+        ctx.StoreVrPtr(retPtr);
         return EmitStatus::Success;
     }
 

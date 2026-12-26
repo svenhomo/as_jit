@@ -133,9 +133,195 @@ bool EmitInlineScriptBody(A64EmitContext& ctx,
     a64::Gp frame = cc.new_gp64("inlFp");
     ctx.LoadSp(frame);
 
+    const size_t n = body.instructions.size();
     const uint32_t varDwords = target->scriptData->variableSpace;
+    const asDWORD* targetBc = target->scriptData->byteCode.AddressOf();
+
+    auto branchTarget = [&](const asDWORD* bIp) -> int32_t {
+        const int64_t tOff = static_cast<int64_t>(bIp - targetBc) + 2 + asBC_INTARG(bIp);
+        if (tOff < 0 || tOff >= static_cast<int64_t>(body.indexOfOffset.size())) return -1;
+        return body.indexOfOffset[static_cast<size_t>(tOff)];
+    };
+
+    std::vector<uint8_t> isTarget(n, 0);
+    enum class InlSlot : uint8_t { Unused = 0, Gp32, Float32, Gp64, Float64, Stack };
+    std::vector<InlSlot> slotKind(varDwords + 1, InlSlot::Unused);
+    std::vector<uint8_t> slotUsedBy64Hi(varDwords + 1, 0);
+    bool hasAddrTaken = false;
+
+    auto markSlot = [&](int32_t off, InlSlot k, bool wide) {
+        if (off <= 0 || static_cast<uint32_t>(off) > varDwords) return;
+        const size_t idx = static_cast<size_t>(off);
+        if (wide) {
+            if (off <= 1) { slotKind[idx] = InlSlot::Stack; return; }
+            slotUsedBy64Hi[idx - 1] = 1;
+        }
+        auto& cur = slotKind[idx];
+        if (cur == InlSlot::Unused) {
+            cur = k;
+        } else if (cur == k) {
+            // match
+        } else if (!wide && ((cur == InlSlot::Gp32 && k == InlSlot::Float32) ||
+                             (cur == InlSlot::Float32 && k == InlSlot::Gp32))) {
+            cur = InlSlot::Float32;
+        } else if (wide && ((cur == InlSlot::Gp64 && k == InlSlot::Float64) ||
+                            (cur == InlSlot::Float64 && k == InlSlot::Gp64))) {
+            cur = InlSlot::Float64;
+        } else {
+            cur = InlSlot::Stack;
+        }
+    };
+
+    for (size_t i = 0; i < n; ++i) {
+        const asDWORD* bip = body.instructions[i];
+        const auto op = static_cast<asEBCInstr>(*bip & 0xFFu);
+        if (bc::IsAnyBranch(op)) {
+            const int32_t tgt = branchTarget(bip);
+            if (tgt < 0) return false;
+            isTarget[static_cast<size_t>(tgt)] = 1;
+        }
+        switch (op) {
+        case asBC_LoadVObjR:
+            hasAddrTaken = true;
+            break;
+        case asBC_SetV1:
+        case asBC_SetV2:
+        case asBC_SetV4:
+        case asBC_CpyVtoR4:
+        case asBC_CpyRtoV4:
+        case asBC_CpyVtoG4:
+        case asBC_CpyGtoV4:
+        case asBC_RDR4:
+        case asBC_WRTV4:
+        case asBC_NEGi:
+        case asBC_BNOT:
+        case asBC_NOT:
+        case asBC_IncVi:
+        case asBC_DecVi:
+        case asBC_CMPIi:
+        case asBC_CMPIu:
+            markSlot(asBC_SWORDARG0(bip), InlSlot::Gp32, false);
+            break;
+        case asBC_iTOf:
+        case asBC_fTOi:
+            markSlot(asBC_SWORDARG0(bip), InlSlot::Stack, false);
+            break;
+        case asBC_CpyVtoV4:
+        case asBC_ADDIi:
+        case asBC_SUBIi:
+        case asBC_MULIi:
+        case asBC_CMPi:
+        case asBC_CMPu:
+            markSlot(asBC_SWORDARG0(bip), InlSlot::Gp32, false);
+            markSlot(asBC_SWORDARG1(bip), InlSlot::Gp32, false);
+            break;
+        case asBC_ADDi:
+        case asBC_SUBi:
+        case asBC_MULi:
+        case asBC_BAND:
+        case asBC_BOR:
+        case asBC_BXOR:
+        case asBC_BSLL:
+        case asBC_BSRL:
+        case asBC_BSRA:
+            markSlot(asBC_SWORDARG0(bip), InlSlot::Gp32, false);
+            markSlot(asBC_SWORDARG1(bip), InlSlot::Gp32, false);
+            markSlot(asBC_SWORDARG2(bip), InlSlot::Gp32, false);
+            break;
+        case asBC_ADDIf:
+        case asBC_SUBIf:
+        case asBC_MULIf:
+            markSlot(asBC_SWORDARG0(bip), InlSlot::Float32, false);
+            markSlot(asBC_SWORDARG1(bip), InlSlot::Float32, false);
+            break;
+        case asBC_ADDf:
+        case asBC_SUBf:
+        case asBC_MULf:
+            markSlot(asBC_SWORDARG0(bip), InlSlot::Float32, false);
+            markSlot(asBC_SWORDARG1(bip), InlSlot::Float32, false);
+            markSlot(asBC_SWORDARG2(bip), InlSlot::Float32, false);
+            break;
+        case asBC_SetV8:
+        case asBC_CpyVtoR8:
+        case asBC_CpyRtoV8:
+        case asBC_RDR8:
+        case asBC_WRTV8:
+            markSlot(asBC_SWORDARG0(bip), InlSlot::Gp64, true);
+            break;
+        case asBC_CpyVtoV8:
+            markSlot(asBC_SWORDARG0(bip), InlSlot::Gp64, true);
+            markSlot(asBC_SWORDARG1(bip), InlSlot::Gp64, true);
+            break;
+        case asBC_ADDd:
+        case asBC_SUBd:
+        case asBC_MULd:
+            markSlot(asBC_SWORDARG0(bip), InlSlot::Float64, true);
+            markSlot(asBC_SWORDARG1(bip), InlSlot::Float64, true);
+            markSlot(asBC_SWORDARG2(bip), InlSlot::Float64, true);
+            break;
+        case asBC_iTOd:
+            markSlot(asBC_SWORDARG0(bip), InlSlot::Float64, true);
+            markSlot(asBC_SWORDARG1(bip), InlSlot::Gp32, false);
+            break;
+        case asBC_dTOi:
+            markSlot(asBC_SWORDARG0(bip), InlSlot::Gp32, false);
+            markSlot(asBC_SWORDARG1(bip), InlSlot::Float64, true);
+            break;
+        case asBC_fTOd:
+            markSlot(asBC_SWORDARG0(bip), InlSlot::Float64, true);
+            markSlot(asBC_SWORDARG1(bip), InlSlot::Float32, false);
+            break;
+        case asBC_dTOf:
+            markSlot(asBC_SWORDARG0(bip), InlSlot::Float32, false);
+            markSlot(asBC_SWORDARG1(bip), InlSlot::Float64, true);
+            break;
+        case asBC_LoadRObjR:
+            markSlot(asBC_SWORDARG0(bip), InlSlot::Stack, true);
+            break;
+        default:
+            break;
+        }
+    }
+
+    bool needStack = hasAddrTaken || (varDwords > 12);
+    if (!needStack) {
+        for (uint32_t d = 1; d <= varDwords; ++d) {
+            if (slotUsedBy64Hi[d] && slotKind[d] != InlSlot::Unused) {
+                slotKind[d] = InlSlot::Stack;
+                if (d + 1 <= varDwords) slotKind[d + 1] = InlSlot::Stack;
+            }
+            if (slotKind[d] == InlSlot::Stack) needStack = true;
+        }
+    }
+
+    std::vector<a64::Gp>  gpRegs(varDwords + 1);
+    std::vector<a64::Vec> fpRegs(varDwords + 1);
+    std::vector<uint8_t>  isRegSlot(varDwords + 1, 0);
+
+    if (!hasAddrTaken && varDwords <= 12) {
+        for (uint32_t d = 1; d <= varDwords; ++d) {
+            if (slotKind[d] == InlSlot::Gp32) {
+                gpRegs[d] = cc.new_gp32("il32");
+                cc.mov(gpRegs[d], 0);
+                isRegSlot[d] = 1;
+            } else if (slotKind[d] == InlSlot::Gp64) {
+                gpRegs[d] = cc.new_gp64("il64");
+                cc.mov(gpRegs[d], 0);
+                isRegSlot[d] = 1;
+            } else if (slotKind[d] == InlSlot::Float32) {
+                fpRegs[d] = cc.new_vec_s("ilF32");
+                cc.fmov(fpRegs[d], a64::wzr);
+                isRegSlot[d] = 1;
+            } else if (slotKind[d] == InlSlot::Float64) {
+                fpRegs[d] = cc.new_vec_d("ilF64");
+                cc.fmov(fpRegs[d], a64::xzr);
+                isRegSlot[d] = 1;
+            }
+        }
+    }
+
     a64::Gp localBase;
-    if (varDwords > 0) {
+    if (needStack && varDwords > 0) {
         a64::Mem localMem = cc.new_stack(varDwords * 4u, 8);
         localBase = cc.new_gp64("inlLocBase");
         cc.load_address_of(localBase, localMem);
@@ -153,28 +339,115 @@ bool EmitInlineScriptBody(A64EmitContext& ctx,
         }
         return -static_cast<int64_t>(off) * 4;
     };
-
-    auto loadSlot32 = [&](int32_t off, const a64::Gp& dstW) { Load32(cc, slotBase(off), slotDisp(off), dstW); };
-    auto storeSlot32 = [&](int32_t off, const a64::Gp& srcW) { Store32(cc, slotBase(off), slotDisp(off), srcW); };
-    auto loadSlot64 = [&](int32_t off, const a64::Gp& dstX) { Load64(cc, slotBase(off), slotDisp(off), dstX); };
-    auto storeSlot64 = [&](int32_t off, const a64::Gp& srcX) { Store64(cc, slotBase(off), slotDisp(off), srcX); };
-    auto loadSlotF = [&](int32_t off, const a64::Vec& dstS) { LoadFloat(cc, slotBase(off), slotDisp(off), dstS); };
-    auto storeSlotF = [&](int32_t off, const a64::Vec& srcS) { StoreFloat(cc, slotBase(off), slotDisp(off), srcS); };
-    auto loadSlotD = [&](int32_t off, const a64::Vec& dstD) { LoadDouble(cc, slotBase(off), slotDisp(off), dstD); };
-    auto storeSlotD = [&](int32_t off, const a64::Vec& srcD) { StoreDouble(cc, slotBase(off), slotDisp(off), srcD); };
-
-    std::vector<Label> lbls(body.instructions.size());
-    for (Label& l : lbls) l = cc.new_label();
-
-    const asDWORD* targetBc = target->scriptData->byteCode.AddressOf();
-    auto branchTarget = [&](const asDWORD* bIp) -> int32_t {
-        const int64_t tOff = static_cast<int64_t>(bIp - targetBc) + 2 + asBC_INTARG(bIp);
-        if (tOff < 0 || tOff >= static_cast<int64_t>(body.indexOfOffset.size())) return -1;
-        return body.indexOfOffset[static_cast<size_t>(tOff)];
+    auto isCached = [&](int32_t off) -> bool {
+        return off > 0 && static_cast<uint32_t>(off) <= varDwords && isRegSlot[static_cast<size_t>(off)] != 0;
     };
 
-    for (size_t i = 0; i < body.instructions.size(); ++i) {
-        cc.bind(lbls[i]);
+    auto loadSlot32 = [&](int32_t off, const a64::Gp& dstW) {
+        if (isCached(off)) {
+            const size_t idx = static_cast<size_t>(off);
+            if (slotKind[idx] == InlSlot::Gp32)    { cc.mov(dstW, gpRegs[idx]); return; }
+            if (slotKind[idx] == InlSlot::Float32) { cc.fmov(dstW, fpRegs[idx].s()); return; }
+        }
+        Load32(cc, slotBase(off), slotDisp(off), dstW);
+    };
+    auto storeSlot32 = [&](int32_t off, const a64::Gp& srcW) {
+        if (isCached(off)) {
+            const size_t idx = static_cast<size_t>(off);
+            if (slotKind[idx] == InlSlot::Gp32)    { cc.mov(gpRegs[idx], srcW); return; }
+            if (slotKind[idx] == InlSlot::Float32) { cc.fmov(fpRegs[idx].s(), srcW); return; }
+        }
+        Store32(cc, slotBase(off), slotDisp(off), srcW);
+    };
+    auto loadSlot64 = [&](int32_t off, const a64::Gp& dstX) {
+        if (isCached(off)) {
+            const size_t idx = static_cast<size_t>(off);
+            if (slotKind[idx] == InlSlot::Gp64)    { cc.mov(dstX, gpRegs[idx]); return; }
+            if (slotKind[idx] == InlSlot::Float64) { cc.fmov(dstX, fpRegs[idx].d()); return; }
+        }
+        Load64(cc, slotBase(off), slotDisp(off), dstX);
+    };
+    auto storeSlot64 = [&](int32_t off, const a64::Gp& srcX) {
+        if (isCached(off)) {
+            const size_t idx = static_cast<size_t>(off);
+            if (slotKind[idx] == InlSlot::Gp64)    { cc.mov(gpRegs[idx], srcX); return; }
+            if (slotKind[idx] == InlSlot::Float64) { cc.fmov(fpRegs[idx].d(), srcX); return; }
+        }
+        Store64(cc, slotBase(off), slotDisp(off), srcX);
+    };
+    auto loadSlotF = [&](int32_t off, const a64::Vec& dstS) {
+        if (isCached(off) && slotKind[static_cast<size_t>(off)] == InlSlot::Float32) {
+            cc.fmov(dstS, fpRegs[static_cast<size_t>(off)].s());
+            return;
+        }
+        LoadFloat(cc, slotBase(off), slotDisp(off), dstS);
+    };
+    auto storeSlotF = [&](int32_t off, const a64::Vec& srcS) {
+        if (isCached(off) && slotKind[static_cast<size_t>(off)] == InlSlot::Float32) {
+            cc.fmov(fpRegs[static_cast<size_t>(off)].s(), srcS);
+            return;
+        }
+        StoreFloat(cc, slotBase(off), slotDisp(off), srcS);
+    };
+    auto loadSlotD = [&](int32_t off, const a64::Vec& dstD) {
+        if (isCached(off)) {
+            const size_t idx = static_cast<size_t>(off);
+            if (slotKind[idx] == InlSlot::Float64) { cc.fmov(dstD, fpRegs[idx].d()); return; }
+            if (slotKind[idx] == InlSlot::Gp64)    { cc.fmov(dstD, gpRegs[idx]); return; }
+        }
+        LoadDouble(cc, slotBase(off), slotDisp(off), dstD);
+    };
+    auto storeSlotD = [&](int32_t off, const a64::Vec& srcD) {
+        if (isCached(off)) {
+            const size_t idx = static_cast<size_t>(off);
+            if (slotKind[idx] == InlSlot::Float64) { cc.fmov(fpRegs[idx].d(), srcD); return; }
+            if (slotKind[idx] == InlSlot::Gp64)    { cc.fmov(gpRegs[idx], srcD); return; }
+        }
+        StoreDouble(cc, slotBase(off), slotDisp(off), srcD);
+    };
+
+    auto isVrDeadFrom = [&](size_t start) -> bool {
+        const bool isVoid = (target->returnType.GetTokenType() == ttVoid);
+        std::vector<uint8_t> vis(n, 0);
+        size_t cur = start;
+        while (cur < n) {
+            if (vis[cur]) return false;
+            vis[cur] = 1;
+            const auto o = static_cast<asEBCInstr>(*body.instructions[cur] & 0xFFu);
+            if (o == asBC_RET) return isVoid;
+            if (bc::ReadsValueRegister(o)) return false;
+            if (bc::WritesValueRegister(o)) return true;
+            if (o == asBC_JMP) {
+                const int32_t t = branchTarget(body.instructions[cur]);
+                if (t < 0) return false;
+                cur = static_cast<size_t>(t);
+                continue;
+            }
+            if (!bc::TransparentForVrDead(o)) return false;
+            ++cur;
+        }
+        return false;
+    };
+
+    std::vector<Label> lbls(n);
+    for (Label& l : lbls) l = cc.new_label();
+
+    bool vrPtrActive = false;
+    a64::Gp vrPtrReg;
+    auto loadVrPtr = [&](const a64::Gp& dst) {
+        if (vrPtrActive) {
+            cc.mov(dst, vrPtrReg);
+            vrPtrActive = false;
+        } else {
+            Load64(cc, ctx.regs, bc::kRegValueRegister, dst);
+        }
+    };
+
+    for (size_t i = 0; i < n; ++i) {
+        if (isTarget[i]) {
+            vrPtrActive = false;
+            cc.bind(lbls[i]);
+        }
         const asDWORD* bip = body.instructions[i];
         const auto op = static_cast<asEBCInstr>(*bip & 0xFFu);
 
@@ -255,7 +528,22 @@ bool EmitInlineScriptBody(A64EmitContext& ctx,
             a64::Gp a = cc.new_gp64("iObj");
             loadSlot64(o, a);
             if (p != 0) AddImm64(cc, a, a, p);
-            Store64(cc, ctx.regs, bc::kRegValueRegister, a);
+            bool canFwd = false;
+            if (i + 1 < n && !isTarget[i + 1]) {
+                const auto nextOp = static_cast<asEBCInstr>(*body.instructions[i + 1] & 0xFFu);
+                if ((nextOp == asBC_RDR4 || nextOp == asBC_RDR8 ||
+                     nextOp == asBC_WRTV4 || nextOp == asBC_WRTV8 ||
+                     nextOp == asBC_INCi || nextOp == asBC_DECi) &&
+                    isVrDeadFrom(i + 2)) {
+                    canFwd = true;
+                }
+            }
+            if (canFwd) {
+                vrPtrReg = a;
+                vrPtrActive = true;
+            } else {
+                Store64(cc, ctx.regs, bc::kRegValueRegister, a);
+            }
             break;
         }
         case asBC_LoadVObjR: {
@@ -268,28 +556,28 @@ bool EmitInlineScriptBody(A64EmitContext& ctx,
         }
         case asBC_RDR4: {
             a64::Gp a = cc.new_gp64("ia"), v = cc.new_gp32("iv");
-            Load64(cc, ctx.regs, bc::kRegValueRegister, a);
+            loadVrPtr(a);
             cc.ldr(v, a64::ptr(a));
             storeSlot32(asBC_SWORDARG0(bip), v);
             break;
         }
         case asBC_RDR8: {
             a64::Gp a = cc.new_gp64("ia"), v = cc.new_gp64("iv8");
-            Load64(cc, ctx.regs, bc::kRegValueRegister, a);
+            loadVrPtr(a);
             cc.ldr(v, a64::ptr(a));
             storeSlot64(asBC_SWORDARG0(bip), v);
             break;
         }
         case asBC_WRTV4: {
             a64::Gp a = cc.new_gp64("ia"), v = cc.new_gp32("iv");
-            Load64(cc, ctx.regs, bc::kRegValueRegister, a);
+            loadVrPtr(a);
             loadSlot32(asBC_SWORDARG0(bip), v);
             cc.str(v, a64::ptr(a));
             break;
         }
         case asBC_WRTV8: {
             a64::Gp a = cc.new_gp64("ia"), v = cc.new_gp64("iv8");
-            Load64(cc, ctx.regs, bc::kRegValueRegister, a);
+            loadVrPtr(a);
             loadSlot64(asBC_SWORDARG0(bip), v);
             cc.str(v, a64::ptr(a));
             break;
@@ -297,7 +585,7 @@ bool EmitInlineScriptBody(A64EmitContext& ctx,
         case asBC_INCi:
         case asBC_DECi: {
             a64::Gp a = cc.new_gp64("ia"), v = cc.new_gp32("iv");
-            Load64(cc, ctx.regs, bc::kRegValueRegister, a);
+            loadVrPtr(a);
             cc.ldr(v, a64::ptr(a));
             if (op == asBC_INCi) cc.add(v, v, 1);
             else                 cc.sub(v, v, 1);
@@ -464,6 +752,20 @@ bool EmitInlineScriptBody(A64EmitContext& ctx,
         case asBC_CMPu:
         case asBC_CMPIu: {
             const bool isU = (op == asBC_CMPu || op == asBC_CMPIu);
+            bool fused = false;
+            asEBCInstr fusedBranchOp = asBC_MAXBYTECODE;
+            int32_t fusedTgt = -1;
+            if (i + 1 < n && !isTarget[i + 1]) {
+                const auto nextOp = static_cast<asEBCInstr>(*body.instructions[i + 1] & 0xFFu);
+                if (bc::IsConditionalBranch(nextOp)) {
+                    const int32_t tgt = branchTarget(body.instructions[i + 1]);
+                    if (tgt >= 0 && isVrDeadFrom(i + 2) && isVrDeadFrom(static_cast<size_t>(tgt))) {
+                        fused = true;
+                        fusedBranchOp = nextOp;
+                        fusedTgt = tgt;
+                    }
+                }
+            }
             a64::Gp x = cc.new_gp32("icx");
             loadSlot32(asBC_SWORDARG0(bip), x);
             if (op == asBC_CMPi || op == asBC_CMPu) {
@@ -474,6 +776,22 @@ bool EmitInlineScriptBody(A64EmitContext& ctx,
                 CmpImmU32(cc, x, static_cast<uint32_t>(asBC_DWORDARG(bip)));
             } else {
                 CmpImm32(cc, x, asBC_INTARG(bip));
+            }
+            if (fused) {
+                const Label& dst = lbls[static_cast<size_t>(fusedTgt)];
+                switch (fusedBranchOp) {
+                case asBC_JZ:
+                case asBC_JLowZ:  cc.b_eq(dst); break;
+                case asBC_JNZ:
+                case asBC_JLowNZ: cc.b_ne(dst); break;
+                case asBC_JS:     isU ? cc.b_lo(dst) : cc.b_lt(dst); break;
+                case asBC_JNS:    isU ? cc.b_hs(dst) : cc.b_ge(dst); break;
+                case asBC_JP:     isU ? cc.b_hi(dst) : cc.b_gt(dst); break;
+                case asBC_JNP:    isU ? cc.b_ls(dst) : cc.b_le(dst); break;
+                default: break;
+                }
+                ++i;
+                break;
             }
             a64::Gp gt = cc.new_gp32("igt"), lt = cc.new_gp32("ilt");
             cc.cset(gt, isU ? CondCode::kHI : CondCode::kGT);

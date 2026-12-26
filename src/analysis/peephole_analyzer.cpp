@@ -37,6 +37,7 @@ bool StartsVrForward(asEBCInstr op) noexcept {
     case asBC_LoadThisR:
     case asBC_LoadRObjR:
     case asBC_PopRPtr:
+    case asBC_Thiscall1:
         return true;
     default:
         return false;

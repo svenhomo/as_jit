@@ -517,6 +517,85 @@ int FastSysCallF64(asSVMRegisters* regs, asCScriptFunction* function) {
     return paramDwords;
 }
 
+FastThisCall1Fn GetFastThisCall1Helper(const asCScriptFunction* function) noexcept {
+    if (!function || function->funcType != asFUNC_SYSTEM || !function->sysFuncIntf) {
+        return nullptr;
+    }
+    const asSSystemFunctionInterface* sys = function->sysFuncIntf;
+    if (sys->baseOffset != 0 || sys->compositeOffset != 0 ||
+        sys->isCompositeIndirect || sys->auxiliary != nullptr ||
+        sys->hostReturnInMemory) {
+        return nullptr;
+    }
+    if (sys->callConv == ICC_THISCALL)       return &FastThisCall1Member;
+    if (sys->callConv == ICC_CDECL_OBJFIRST) return &FastThisCall1ObjFirst;
+    if (sys->callConv == ICC_CDECL_OBJLAST)  return &FastThisCall1ObjLast;
+    return nullptr;
+}
+
+void* FastThisCall1Member(asSVMRegisters* regs, asCScriptFunction* function, void* obj, int arg) {
+    auto* ctx = Ctx(regs);
+    const asPWORD addr = FuncPtrToUInt(function->sysFuncIntf->func);
+    ctx->m_callingSystemFunction = function;
+    void* ptr = nullptr;
+    auto callFn = [&]() -> void* {
+#if defined(_MSC_VER) && defined(_M_IX86)
+        using Mfn = void* (__thiscall*)(void*, int);
+        return reinterpret_cast<Mfn>(addr)(obj, arg);
+#else
+        using Fn = void* (*)(void*, int);
+        return reinterpret_cast<Fn>(addr)(obj, arg);
+#endif
+    };
+#ifdef AS_NO_EXCEPTIONS
+    ptr = callFn();
+#else
+    try {
+        ptr = callFn();
+    } catch (...) {
+        ctx->HandleAppException();
+    }
+#endif
+    ctx->m_callingSystemFunction = nullptr;
+    return ptr;
+}
+
+void* FastThisCall1ObjFirst(asSVMRegisters* regs, asCScriptFunction* function, void* obj, int arg) {
+    auto* ctx = Ctx(regs);
+    const asPWORD addr = FuncPtrToUInt(function->sysFuncIntf->func);
+    ctx->m_callingSystemFunction = function;
+    void* ptr = nullptr;
+#ifdef AS_NO_EXCEPTIONS
+    ptr = reinterpret_cast<void* (*)(void*, int)>(addr)(obj, arg);
+#else
+    try {
+        ptr = reinterpret_cast<void* (*)(void*, int)>(addr)(obj, arg);
+    } catch (...) {
+        ctx->HandleAppException();
+    }
+#endif
+    ctx->m_callingSystemFunction = nullptr;
+    return ptr;
+}
+
+void* FastThisCall1ObjLast(asSVMRegisters* regs, asCScriptFunction* function, void* obj, int arg) {
+    auto* ctx = Ctx(regs);
+    const asPWORD addr = FuncPtrToUInt(function->sysFuncIntf->func);
+    ctx->m_callingSystemFunction = function;
+    void* ptr = nullptr;
+#ifdef AS_NO_EXCEPTIONS
+    ptr = reinterpret_cast<void* (*)(int, void*)>(addr)(arg, obj);
+#else
+    try {
+        ptr = reinterpret_cast<void* (*)(int, void*)>(addr)(arg, obj);
+    } catch (...) {
+        ctx->HandleAppException();
+    }
+#endif
+    ctx->m_callingSystemFunction = nullptr;
+    return ptr;
+}
+
 int FinishSystemCall(asSVMRegisters* regs) {
     auto* ctx = Ctx(regs);
     if (ctx->m_doSuspend) {

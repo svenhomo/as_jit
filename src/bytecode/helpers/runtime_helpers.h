@@ -60,4 +60,11 @@ int FastSysCallI64(asSVMRegisters* regs, asCScriptFunction* function);
 int FastSysCallF32(asSVMRegisters* regs, asCScriptFunction* function);
 int FastSysCallF64(asSVMRegisters* regs, asCScriptFunction* function);
 
+// Fast native C++ exception-safe THISCALL1 helpers (array<T>::opIndex and 1-int-arg methods returning ptr/ref)
+using FastThisCall1Fn = void* (*)(asSVMRegisters*, asCScriptFunction*, void*, int);
+[[nodiscard]] FastThisCall1Fn GetFastThisCall1Helper(const asCScriptFunction* function) noexcept;
+void* FastThisCall1Member(asSVMRegisters* regs, asCScriptFunction* function, void* obj, int arg);
+void* FastThisCall1ObjFirst(asSVMRegisters* regs, asCScriptFunction* function, void* obj, int arg);
+void* FastThisCall1ObjLast(asSVMRegisters* regs, asCScriptFunction* function, void* obj, int arg);
+
 } // namespace asjit::bc::helpers

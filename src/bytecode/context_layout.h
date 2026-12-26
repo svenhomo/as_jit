@@ -3,6 +3,7 @@
 #include <angelscript.h>
 #include <as_context.h>
 #include <as_scriptfunction.h>
+#include <as_scriptobject.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -64,6 +65,9 @@ inline constexpr uint32_t kDataByteCode      = static_cast<uint32_t>(offsetof(as
 inline constexpr uint32_t kDataVariableSpace = static_cast<uint32_t>(offsetof(asCScriptFunction::ScriptFunctionData, variableSpace));
 inline constexpr uint32_t kDataStackNeeded   = static_cast<uint32_t>(offsetof(asCScriptFunction::ScriptFunctionData, stackNeeded));
 inline constexpr uint32_t kDataJitFunction   = static_cast<uint32_t>(offsetof(asCScriptFunction::ScriptFunctionData, jitFunction));
+
+// asCScriptObject public layout (explicitly public in AngelScript for JIT compilers)
+inline constexpr uint32_t kScriptObjTypeOff  = static_cast<uint32_t>(offsetof(asCScriptObject, objType));
 
 } // namespace asjit::bc
 
