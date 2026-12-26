@@ -62,9 +62,9 @@ int main()
     }
 
     // 5. nested foreach
-    array<array<int>> grid = {{1, 2}, {3, 4}, {5, 6}};
+    array<array<int>> matrix = {{1, 2}, {3, 4}, {5, 6}};
     int gridSum = 0;
-    foreach (auto row : grid)
+    foreach (auto row : matrix)
     {
         foreach (int cell : row)
         {

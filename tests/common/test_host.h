@@ -38,6 +38,8 @@ struct TrackedBox {
 
 void    ResetTrackedBoxCounters() noexcept;
 int32_t GetTrackedBoxLiveCount() noexcept;
+void    ResetHostObjectCounters() noexcept;
+int32_t GetHostObjectLiveCount() noexcept;
 
 void MessageCallback(const asSMessageInfo* msg, void* param);
 bool RegisterStandardTestHost(asIScriptEngine* engine);

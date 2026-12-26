@@ -1,8 +1,11 @@
 #include "test_host.h"
 
 #include <as_context.h>
+#include <scriptany.h>
 #include <scriptarray.h>
 #include <scriptdictionary.h>
+#include <scriptgrid.h>
+#include <scripthandle.h>
 #include <scriptmath.h>
 #include <scriptstdstring.h>
 #include <weakref.h>
@@ -11,6 +14,7 @@
 #include <cinttypes>
 #include <cstdio>
 #include <new>
+#include <stdexcept>
 #include <string>
 
 namespace asjit::test {
@@ -18,6 +22,7 @@ namespace asjit::test {
 namespace {
 
 std::atomic<int32_t> g_trackedLive{0};
+std::atomic<int32_t> g_hostObjLive{0};
 
 std::string Itos(int v) {
     char buf[32];
@@ -59,6 +64,10 @@ int Add2(int a, int b) {
     return a + b;
 }
 
+int Mul2i(int a, int b) {
+    return a * b;
+}
+
 asINT64 Add64(asINT64 a, asINT64 b) {
     return a + b;
 }
@@ -94,6 +103,261 @@ void RunGC() {
         ctx->GetEngine()->GarbageCollect(asGC_FULL_CYCLE);
     }
 }
+
+void RunGCStep() {
+    if (asIScriptContext* ctx = asGetActiveContext()) {
+        ctx->GetEngine()->GarbageCollect(asGC_ONE_STEP);
+    }
+}
+
+// ---- FastSysCall specializations + C++ std::exception throwers ----
+int HostI32_0() {
+    return 42;
+}
+int HostI32_0Throw() {
+    throw std::runtime_error("cpp-exc-i32-0");
+}
+int HostI32_1(int x) {
+    if (x < 0) throw std::runtime_error("cpp-exc-i32-1");
+    return x * 3 + 1;
+}
+int HostI32_2Throw(int a, int b) {
+    if (b == 0) throw std::runtime_error("cpp-exc-i32-2");
+    return a / b;
+}
+int HostI32_3(int a, int b, int c) {
+    if (c < 0) throw std::runtime_error("cpp-exc-i32-3");
+    return a * 100 + b * 10 + c;
+}
+int HostI32_4(int a, int b, int c, int d) {
+    return a + b * 2 + c * 3 + d * 4;
+}
+int g_voidSink = 0;
+void HostVoid2(int a, int b) {
+    if (a < 0) throw std::runtime_error("cpp-exc-void-2");
+    g_voidSink = a + b;
+}
+int HostGetVoidSink() {
+    return g_voidSink;
+}
+asINT64 HostI64_1(asINT64 x) {
+    if (x == -999) throw std::runtime_error("cpp-exc-i64-1");
+    return x * 2 + 5;
+}
+asINT64 HostI64_2Throw(asINT64 a, asINT64 b) {
+    if (b == 0) throw std::runtime_error("cpp-exc-i64-2");
+    return a - b;
+}
+float HostF32_1(float x) {
+    if (x < -100.0f) throw std::runtime_error("cpp-exc-f32-1");
+    return x * 2.0f + 0.5f;
+}
+double HostF64_1(double x) {
+    if (x < -100.0) throw std::runtime_error("cpp-exc-f64-1");
+    return x * 0.5 + 1.25;
+}
+
+// Generic calling convention
+void HostGenericSum(asIScriptGeneric* gen) {
+    const int a = static_cast<int>(gen->GetArgDWord(0));
+    const int b = static_cast<int>(gen->GetArgDWord(1));
+    const int c = static_cast<int>(gen->GetArgDWord(2));
+    if (c == -999) throw std::runtime_error("cpp-exc-generic");
+    gen->SetReturnDWord(static_cast<asDWORD>(a + b + c));
+}
+
+// Stdcall (on Win32) / cdecl elsewhere
+#if defined(_WIN32) && !defined(_WIN64)
+int __stdcall HostStdCallAdd(int a, int b) {
+    return a + b * 3;
+}
+constexpr asDWORD kStdCallConv = asCALL_STDCALL;
+#else
+int HostStdCallAdd(int a, int b) {
+    return a + b * 3;
+}
+constexpr asDWORD kStdCallConv = asCALL_CDECL;
+#endif
+
+// THISCALL_ASGLOBAL auxiliary object
+struct GlobalService {
+    int bias = 7;
+    int Compute(int x) const { return x * 5 + bias; }
+};
+GlobalService g_globalService{};
+
+// Reentrant script->C++->same-context-script execution via PushState/PopState
+int ReenterCallback(int x) {
+    asIScriptContext* ctx = asGetActiveContext();
+    if (!ctx) return -1;
+    asIScriptFunction* cur = ctx->GetFunction(0);
+    if (!cur) return -2;
+    asIScriptModule* mod = cur->GetModule();
+    if (!mod) return -3;
+    asIScriptFunction* target = mod->GetFunctionByName("reentrant_target");
+    if (!target) return -4;
+
+    if (ctx->PushState() < 0) return -5;
+    int ret = -6;
+    if (ctx->Prepare(target) >= 0) {
+        ctx->SetArgDWord(0, static_cast<asDWORD>(x));
+        if (ctx->Execute() == asEXECUTION_FINISHED) {
+            ret = static_cast<int>(ctx->GetReturnDWord());
+        }
+    }
+    ctx->PopState();
+    return ret;
+}
+
+// AS 2.38+ Variadic generic functions
+void HostVarSum(asIScriptGeneric* gen) {
+    int sum = 0;
+    const int n = gen->GetArgCount();
+    for (int i = 0; i < n; ++i) {
+        sum += static_cast<int>(gen->GetArgDWord(static_cast<asUINT>(i)));
+    }
+    gen->SetReturnDWord(static_cast<asDWORD>(sum));
+}
+
+void HostVarJoin(asIScriptGeneric* gen) {
+    const auto* sep = static_cast<const std::string*>(gen->GetArgObject(0));
+    std::string out;
+    const int n = gen->GetArgCount();
+    asIScriptEngine* eng = gen->GetEngine();
+    const int strTypeId = eng->GetTypeIdByDecl("string");
+    for (int i = 1; i < n; ++i) {
+        if (i > 1 && sep) out += *sep;
+        const int tid = gen->GetArgTypeId(static_cast<asUINT>(i));
+        const void* ptr = gen->GetArgAddress(static_cast<asUINT>(i));
+        if (!ptr) {
+            out += "null";
+        } else if (tid == asTYPEID_INT32) {
+            out += Itos(*static_cast<const int*>(ptr));
+        } else if (tid == asTYPEID_DOUBLE) {
+            out += Dtos(*static_cast<const double*>(ptr));
+        } else if (tid == asTYPEID_FLOAT) {
+            out += Ftos(*static_cast<const float*>(ptr));
+        } else if (tid == asTYPEID_BOOL) {
+            out += (*static_cast<const bool*>(ptr)) ? "true" : "false";
+        } else if (tid == strTypeId) {
+            out += *static_cast<const std::string*>(ptr);
+        } else {
+            out += "?";
+        }
+    }
+    gen->SetReturnObject(&out);
+}
+
+// AS 2.38+ Template generic functions
+void HostTmplPick(asIScriptGeneric* gen) {
+    const int tid = gen->GetArgTypeId(0);
+    const bool takeFirst = gen->GetArgByte(2) != 0;
+    const asUINT pickIdx = takeFirst ? 0u : 1u;
+    if (tid == asTYPEID_INT32) {
+        gen->SetReturnDWord(gen->GetArgDWord(pickIdx));
+    } else if (tid == asTYPEID_DOUBLE) {
+        gen->SetReturnDouble(gen->GetArgDouble(pickIdx));
+    } else if (tid == gen->GetEngine()->GetTypeIdByDecl("string")) {
+        gen->SetReturnObject(gen->GetAddressOfArg(pickIdx));
+    } else {
+        gen->SetReturnDWord(0);
+    }
+}
+
+void HostTmplTypeSize(asIScriptGeneric* gen) {
+    asIScriptFunction* fn = gen->GetFunction();
+    const int subTid = fn ? fn->GetSubTypeId(0) : 0;
+    const int sz = gen->GetEngine()->GetSizeOfPrimitiveType(subTid);
+    if (sz > 0) {
+        gen->SetReturnDWord(static_cast<asDWORD>(sz));
+    } else if (const asITypeInfo* ti = gen->GetEngine()->GetTypeInfoById(subTid)) {
+        gen->SetReturnDWord(ti->GetSize());
+    } else {
+        gen->SetReturnDWord(0);
+    }
+}
+
+// ---- Host object types covering Thiscall1 (THISCALL / OBJFIRST / OBJLAST / virtual) + SCOPED / NOCOUNT / NOHANDLE ----
+struct HostBuf {
+    int refCount = 1;
+    int data[4] = {10, 20, 30, 40};
+
+    HostBuf() { g_hostObjLive.fetch_add(1, std::memory_order_relaxed); }
+    virtual ~HostBuf() { g_hostObjLive.fetch_sub(1, std::memory_order_relaxed); }
+
+    void AddRef() { ++refCount; }
+    void Release() {
+        if (--refCount == 0) delete this;
+    }
+
+    int* AtMember(int idx) {
+        if (idx < 0) throw std::out_of_range("hostbuf-neg");
+        if (idx >= 4) {
+            if (asIScriptContext* ctx = asGetActiveContext()) {
+                ctx->SetException("hostbuf-oob", true);
+            }
+            return nullptr;
+        }
+        return &data[idx];
+    }
+
+    virtual int* AtVirt(int idx) {
+        if (idx < 0 || idx >= 4) throw std::out_of_range("hostbuf-virt-oob");
+        return &data[idx];
+    }
+};
+
+HostBuf* HostBufFactory() {
+    return new HostBuf();
+}
+
+int* HostBufAtObjFirst(HostBuf* self, int idx) {
+    if (idx < 0 || idx >= 4) throw std::out_of_range("hostbuf-first-oob");
+    return &self->data[idx];
+}
+
+int* HostBufAtObjLast(int idx, HostBuf* self) {
+    if (idx < 0 || idx >= 4) throw std::out_of_range("hostbuf-last-oob");
+    return &self->data[idx];
+}
+
+struct HostBufAux {
+    int mul = 10;
+    int First(HostBuf* self, int idx) const {
+        return (idx >= 0 && idx < 4) ? self->data[idx] * mul : -1;
+    }
+    int Last(int idx, HostBuf* self) const {
+        return (idx >= 0 && idx < 4) ? self->data[idx] + mul : -2;
+    }
+};
+HostBufAux g_hostBufAux{};
+
+// asOBJ_REF | asOBJ_SCOPED
+struct ScopedToken {
+    int code = 0;
+    explicit ScopedToken(int c) : code(c) { g_hostObjLive.fetch_add(1, std::memory_order_relaxed); }
+    ~ScopedToken() { g_hostObjLive.fetch_sub(1, std::memory_order_relaxed); }
+    int Read() const { return code * 2; }
+};
+ScopedToken* ScopedTokenFactory(int c) { return new ScopedToken(c); }
+void ScopedTokenRelease(ScopedToken* self) { delete self; }
+
+// asOBJ_REF | asOBJ_NOCOUNT
+struct NoCountBox {
+    int val = 0;
+    void Set(int v) { val = v; }
+    int Get() const { return val; }
+};
+NoCountBox g_noCountBox{};
+NoCountBox* GetNoCountBox() { return &g_noCountBox; }
+
+// asOBJ_REF | asOBJ_NOHANDLE
+struct NoHandleState {
+    int acc = 0;
+    void Reset(int v) { acc = v; }
+    int Add(int d) { acc += d; return acc; }
+};
+NoHandleState g_hostState{};
 
 // ---- Value types (pass-by-value & return-by-value ABI tests) ----
 void Vec2iCtor(int32_t x, int32_t y, void* mem) {
@@ -178,6 +442,17 @@ int32_t GetTrackedBoxLiveCount() noexcept {
     return g_trackedLive.load(std::memory_order_relaxed);
 }
 
+void ResetHostObjectCounters() noexcept {
+    g_hostObjLive.store(0, std::memory_order_relaxed);
+    g_voidSink = 0;
+    g_noCountBox.val = 0;
+    g_hostState.acc = 0;
+}
+
+int32_t GetHostObjectLiveCount() noexcept {
+    return g_hostObjLive.load(std::memory_order_relaxed);
+}
+
 void MessageCallback(const asSMessageInfo* msg, void*) {
     if (msg && msg->type == asMSGTYPE_ERROR) {
         std::fprintf(stderr, "  [AS ERROR] %s (%d,%d): %s\n",
@@ -193,6 +468,9 @@ bool RegisterStandardTestHost(asIScriptEngine* engine) {
     RegisterScriptDictionary(engine);
     RegisterScriptMath(engine);
     RegisterScriptWeakRef(engine);
+    RegisterScriptHandle(engine);
+    RegisterScriptAny(engine);
+    RegisterScriptGrid(engine);
 
     auto ok = [](int r) { return r >= 0; };
     bool all = true;
@@ -203,6 +481,7 @@ bool RegisterStandardTestHost(asIScriptEngine* engine) {
     all &= ok(engine->RegisterGlobalFunction("string ftos(float)", asFUNCTION(Ftos), asCALL_CDECL));
     all &= ok(engine->RegisterGlobalFunction("string dtos(double)", asFUNCTION(Dtos), asCALL_CDECL));
     all &= ok(engine->RegisterGlobalFunction("int add2(int, int)", asFUNCTION(Add2), asCALL_CDECL));
+    all &= ok(engine->RegisterGlobalFunction("int mul2i(int, int)", asFUNCTION(Mul2i), asCALL_CDECL));
     all &= ok(engine->RegisterGlobalFunction("int64 add64(int64, int64)", asFUNCTION(Add64), asCALL_CDECL));
     all &= ok(engine->RegisterGlobalFunction("float mul2f(float, float)", asFUNCTION(Mul2f), asCALL_CDECL));
     all &= ok(engine->RegisterGlobalFunction("double mul2d(double, double)", asFUNCTION(Mul2d), asCALL_CDECL));
@@ -210,6 +489,77 @@ bool RegisterStandardTestHost(asIScriptEngine* engine) {
     all &= ok(engine->RegisterGlobalFunction("void RaiseError()", asFUNCTION(RaiseError), asCALL_CDECL));
     all &= ok(engine->RegisterGlobalFunction("void PoisonStack()", asFUNCTION(PoisonStack), asCALL_CDECL));
     all &= ok(engine->RegisterGlobalFunction("void RunGC()", asFUNCTION(RunGC), asCALL_CDECL));
+    all &= ok(engine->RegisterGlobalFunction("void RunGCStep()", asFUNCTION(RunGCStep), asCALL_CDECL));
+    all &= ok(engine->RegisterGlobalFunction("int ReenterCallback(int)", asFUNCTION(ReenterCallback), asCALL_CDECL));
+
+    // FastSysCall specializations + C++ std::exception throwers
+    all &= ok(engine->RegisterGlobalFunction("int host_i32_0()", asFUNCTION(HostI32_0), asCALL_CDECL));
+    all &= ok(engine->RegisterGlobalFunction("int host_i32_0_throw()", asFUNCTION(HostI32_0Throw), asCALL_CDECL));
+    all &= ok(engine->RegisterGlobalFunction("int host_i32_1(int)", asFUNCTION(HostI32_1), asCALL_CDECL));
+    all &= ok(engine->RegisterGlobalFunction("int host_i32_2_throw(int, int)", asFUNCTION(HostI32_2Throw), asCALL_CDECL));
+    all &= ok(engine->RegisterGlobalFunction("int host_i32_3(int, int, int)", asFUNCTION(HostI32_3), asCALL_CDECL));
+    all &= ok(engine->RegisterGlobalFunction("int host_i32_4(int, int, int, int)", asFUNCTION(HostI32_4), asCALL_CDECL));
+    all &= ok(engine->RegisterGlobalFunction("void host_void_2(int, int)", asFUNCTION(HostVoid2), asCALL_CDECL));
+    all &= ok(engine->RegisterGlobalFunction("int host_get_void_sink()", asFUNCTION(HostGetVoidSink), asCALL_CDECL));
+    all &= ok(engine->RegisterGlobalFunction("int64 host_i64_1(int64)", asFUNCTION(HostI64_1), asCALL_CDECL));
+    all &= ok(engine->RegisterGlobalFunction("int64 host_i64_2_throw(int64, int64)", asFUNCTION(HostI64_2Throw), asCALL_CDECL));
+    all &= ok(engine->RegisterGlobalFunction("float host_f32_1(float)", asFUNCTION(HostF32_1), asCALL_CDECL));
+    all &= ok(engine->RegisterGlobalFunction("double host_f64_1(double)", asFUNCTION(HostF64_1), asCALL_CDECL));
+
+    // Additional calling conventions: GENERIC, STDCALL, THISCALL_ASGLOBAL
+    all &= ok(engine->RegisterGlobalFunction("int host_generic_sum(int, int, int)", asFUNCTION(HostGenericSum), asCALL_GENERIC));
+    all &= ok(engine->RegisterGlobalFunction("int host_stdcall_add(int, int)", asFUNCTION(HostStdCallAdd), kStdCallConv));
+    all &= ok(engine->RegisterGlobalFunction("int host_service_compute(int)",
+                                             asMETHOD(GlobalService, Compute), asCALL_THISCALL_ASGLOBAL, &g_globalService));
+
+    // AS 2.38+ variadic & template functions
+    all &= ok(engine->RegisterGlobalFunction("int var_sum(int ...)", asFUNCTION(HostVarSum), asCALL_GENERIC));
+    all &= ok(engine->RegisterGlobalFunction("string var_join(const string &in, const ?&in ...)",
+                                             asFUNCTION(HostVarJoin), asCALL_GENERIC));
+    all &= ok(engine->RegisterGlobalFunction("T tmpl_pick<T>(T, T, bool)", asFUNCTION(HostTmplPick), asCALL_GENERIC));
+    all &= ok(engine->RegisterGlobalFunction("int tmpl_type_size<T>(const T &in)", asFUNCTION(HostTmplTypeSize), asCALL_GENERIC));
+
+    // HostBuf (asOBJ_REF + Thiscall1 THISCALL / OBJFIRST / OBJLAST / virtual / THISCALL_OBJFIRST / THISCALL_OBJLAST)
+    all &= ok(engine->RegisterObjectType("HostBuf", 0, asOBJ_REF));
+    all &= ok(engine->RegisterObjectBehaviour("HostBuf", asBEHAVE_FACTORY, "HostBuf@ f()",
+                                              asFUNCTION(HostBufFactory), asCALL_CDECL));
+    all &= ok(engine->RegisterObjectBehaviour("HostBuf", asBEHAVE_ADDREF, "void f()",
+                                              asMETHOD(HostBuf, AddRef), asCALL_THISCALL));
+    all &= ok(engine->RegisterObjectBehaviour("HostBuf", asBEHAVE_RELEASE, "void f()",
+                                              asMETHOD(HostBuf, Release), asCALL_THISCALL));
+    all &= ok(engine->RegisterObjectMethod("HostBuf", "int &opIndex(int)",
+                                           asMETHOD(HostBuf, AtMember), asCALL_THISCALL));
+    all &= ok(engine->RegisterObjectMethod("HostBuf", "int &at_first(int)",
+                                           asFUNCTION(HostBufAtObjFirst), asCALL_CDECL_OBJFIRST));
+    all &= ok(engine->RegisterObjectMethod("HostBuf", "int &at_last(int)",
+                                           asFUNCTION(HostBufAtObjLast), asCALL_CDECL_OBJLAST));
+    all &= ok(engine->RegisterObjectMethod("HostBuf", "int &at_virt(int)",
+                                           asMETHOD(HostBuf, AtVirt), asCALL_THISCALL));
+    all &= ok(engine->RegisterObjectMethod("HostBuf", "int aux_first(int)",
+                                           asMETHOD(HostBufAux, First), asCALL_THISCALL_OBJFIRST, &g_hostBufAux));
+    all &= ok(engine->RegisterObjectMethod("HostBuf", "int aux_last(int)",
+                                           asMETHOD(HostBufAux, Last), asCALL_THISCALL_OBJLAST, &g_hostBufAux));
+
+    // ScopedToken (asOBJ_REF | asOBJ_SCOPED)
+    all &= ok(engine->RegisterObjectType("ScopedToken", 0, asOBJ_REF | asOBJ_SCOPED));
+    all &= ok(engine->RegisterObjectBehaviour("ScopedToken", asBEHAVE_FACTORY, "ScopedToken@ f(int)",
+                                              asFUNCTION(ScopedTokenFactory), asCALL_CDECL));
+    all &= ok(engine->RegisterObjectBehaviour("ScopedToken", asBEHAVE_RELEASE, "void f()",
+                                              asFUNCTION(ScopedTokenRelease), asCALL_CDECL_OBJLAST));
+    all &= ok(engine->RegisterObjectMethod("ScopedToken", "int read() const",
+                                           asMETHOD(ScopedToken, Read), asCALL_THISCALL));
+
+    // NoCountBox (asOBJ_REF | asOBJ_NOCOUNT)
+    all &= ok(engine->RegisterObjectType("NoCountBox", 0, asOBJ_REF | asOBJ_NOCOUNT));
+    all &= ok(engine->RegisterObjectMethod("NoCountBox", "void set(int)", asMETHOD(NoCountBox, Set), asCALL_THISCALL));
+    all &= ok(engine->RegisterObjectMethod("NoCountBox", "int get() const", asMETHOD(NoCountBox, Get), asCALL_THISCALL));
+    all &= ok(engine->RegisterGlobalFunction("NoCountBox@ get_nocount_box()", asFUNCTION(GetNoCountBox), asCALL_CDECL));
+
+    // NoHandleState (asOBJ_REF | asOBJ_NOHANDLE)
+    all &= ok(engine->RegisterObjectType("NoHandleState", 0, asOBJ_REF | asOBJ_NOHANDLE));
+    all &= ok(engine->RegisterObjectMethod("NoHandleState", "void reset(int)", asMETHOD(NoHandleState, Reset), asCALL_THISCALL));
+    all &= ok(engine->RegisterObjectMethod("NoHandleState", "int add(int)", asMETHOD(NoHandleState, Add), asCALL_THISCALL));
+    all &= ok(engine->RegisterGlobalProperty("NoHandleState g_hostState", &g_hostState));
 
     // 8B POD Vec2i
     all &= ok(engine->RegisterObjectType("Vec2i", sizeof(Vec2i),

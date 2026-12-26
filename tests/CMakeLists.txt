@@ -3,9 +3,12 @@ set(AS_ADDON_DIR "${CMAKE_SOURCE_DIR}/thirdparty/angelscript/sdk/add_on")
 add_library(asjit_test_common STATIC
     common/test_host.cpp
     common/script_runner.cpp
+    "${AS_ADDON_DIR}/scriptany/scriptany.cpp"
     "${AS_ADDON_DIR}/scriptarray/scriptarray.cpp"
     "${AS_ADDON_DIR}/scriptbuilder/scriptbuilder.cpp"
     "${AS_ADDON_DIR}/scriptdictionary/scriptdictionary.cpp"
+    "${AS_ADDON_DIR}/scriptgrid/scriptgrid.cpp"
+    "${AS_ADDON_DIR}/scripthandle/scripthandle.cpp"
     "${AS_ADDON_DIR}/scriptmath/scriptmath.cpp"
     "${AS_ADDON_DIR}/scriptstdstring/scriptstdstring.cpp"
     "${AS_ADDON_DIR}/weakref/weakref.cpp"
@@ -15,9 +18,12 @@ target_include_directories(asjit_test_common PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/common"
     "${CMAKE_SOURCE_DIR}/thirdparty/angelscript/sdk/angelscript/include"
     "${CMAKE_SOURCE_DIR}/thirdparty/angelscript/sdk/angelscript/source"
+    "${AS_ADDON_DIR}/scriptany"
     "${AS_ADDON_DIR}/scriptarray"
     "${AS_ADDON_DIR}/scriptbuilder"
     "${AS_ADDON_DIR}/scriptdictionary"
+    "${AS_ADDON_DIR}/scriptgrid"
+    "${AS_ADDON_DIR}/scripthandle"
     "${AS_ADDON_DIR}/scriptmath"
     "${AS_ADDON_DIR}/scriptstdstring"
     "${AS_ADDON_DIR}/weakref"

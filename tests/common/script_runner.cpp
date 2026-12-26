@@ -1,7 +1,10 @@
 #include "script_runner.h"
 
+#include <as_scriptengine.h>
+#include <as_scriptfunction.h>
 #include <scriptbuilder.h>
 
+#include <cstring>
 #include <fstream>
 #include <sstream>
 
@@ -55,6 +58,50 @@ void LineSuspendCallback(asIScriptContext* ctx, void* param) {
         ctx->Suspend();
     }
 }
+
+struct AbortState {
+    int limit = 1;
+    int ticks = 0;
+};
+
+void LineAbortCallback(asIScriptContext* ctx, void* param) {
+    auto* st = static_cast<AbortState*>(param);
+    if (++st->ticks >= st->limit) {
+        ctx->Abort();
+    }
+}
+
+struct ExcCallbackState {
+    int         count = 0;
+    std::string msg;
+};
+
+void ExceptionCallbackFn(asIScriptContext* ctx, void* param) {
+    auto* st = static_cast<ExcCallbackState*>(param);
+    st->count++;
+    const char* s = ctx->GetExceptionString();
+    st->msg = s ? s : "";
+}
+
+class MemoryBinaryStream final : public asIBinaryStream {
+public:
+    explicit MemoryBinaryStream(std::vector<uint8_t>& buf) : buf_(buf) {}
+    int Read(void* ptr, asUINT size) override {
+        if (pos_ + size > buf_.size()) return -1;
+        std::memcpy(ptr, buf_.data() + pos_, size);
+        pos_ += size;
+        return 0;
+    }
+    int Write(const void* ptr, asUINT size) override {
+        const auto* bytes = static_cast<const uint8_t*>(ptr);
+        buf_.insert(buf_.end(), bytes, bytes + size);
+        return 0;
+    }
+
+private:
+    std::vector<uint8_t>& buf_;
+    size_t                pos_ = 0;
+};
 
 } // namespace
 
@@ -121,6 +168,136 @@ RunResult RunMainWithStepSuspend(asIScriptModule* mod, int suspendInterval, int&
     return res;
 }
 
+RunResult RunMainWithAbort(asIScriptModule* mod, int abortAfterLines, int& linesExecuted) {
+    RunResult res;
+    linesExecuted = 0;
+    if (!mod) return res;
+
+    asIScriptFunction* fn = mod->GetFunctionByName("main");
+    if (!fn) return res;
+
+    asIScriptContext* ctx = mod->GetEngine()->CreateContext();
+    if (!ctx) return res;
+
+    AbortState st{.limit = abortAfterLines > 0 ? abortAfterLines : 1};
+    ctx->SetLineCallback(asFUNCTION(LineAbortCallback), &st, asCALL_CDECL);
+    if (ctx->Prepare(fn) < 0) {
+        ctx->Release();
+        return res;
+    }
+
+    (void)ctx->Execute();
+    res.state = ctx->GetState();
+    linesExecuted = st.ticks;
+    ctx->Release();
+
+    CollectOutput(mod, res);
+    return res;
+}
+
+RunResult RunMainWithExceptionCallback(asIScriptModule* mod, int& excCallbackCount, std::string& excCallbackMsg) {
+    RunResult res;
+    excCallbackCount = 0;
+    excCallbackMsg.clear();
+    if (!mod) return res;
+
+    asIScriptFunction* fn = mod->GetFunctionByName("main");
+    if (!fn) return res;
+
+    asIScriptContext* ctx = mod->GetEngine()->CreateContext();
+    if (!ctx) return res;
+
+    ExcCallbackState st{};
+    ctx->SetExceptionCallback(asFUNCTION(ExceptionCallbackFn), &st, asCALL_CDECL);
+    if (ctx->Prepare(fn) < 0) {
+        ctx->Release();
+        return res;
+    }
+
+    (void)ctx->Execute();
+    res.state = ctx->GetState();
+    res.ret = static_cast<int32_t>(ctx->GetReturnDWord());
+    if (res.state == asEXECUTION_EXCEPTION) {
+        const char* s = ctx->GetExceptionString();
+        res.exc = s ? s : "";
+    }
+    ctx->Release();
+
+    excCallbackCount = st.count;
+    excCallbackMsg = std::move(st.msg);
+    CollectOutput(mod, res);
+    return res;
+}
+
+RunResult RunCoroutinesInterleaved(asIScriptModule* mod,
+                                   const char* fnA,
+                                   const char* fnB,
+                                   int suspendInterval,
+                                   int& totalSuspends) {
+    RunResult res;
+    totalSuspends = 0;
+    if (!mod) return res;
+
+    asIScriptFunction* fa = mod->GetFunctionByName(fnA);
+    asIScriptFunction* fb = mod->GetFunctionByName(fnB);
+    if (!fa || !fb) return res;
+
+    asIScriptContext* ctxA = mod->GetEngine()->CreateContext();
+    asIScriptContext* ctxB = mod->GetEngine()->CreateContext();
+    if (!ctxA || !ctxB) {
+        if (ctxA) ctxA->Release();
+        if (ctxB) ctxB->Release();
+        return res;
+    }
+
+    SuspendState stA{.interval = suspendInterval > 0 ? suspendInterval : 1};
+    SuspendState stB{.interval = suspendInterval > 0 ? suspendInterval : 1};
+    ctxA->SetLineCallback(asFUNCTION(LineSuspendCallback), &stA, asCALL_CDECL);
+    ctxB->SetLineCallback(asFUNCTION(LineSuspendCallback), &stB, asCALL_CDECL);
+    ctxA->Prepare(fa);
+    ctxB->Prepare(fb);
+
+    int rA = asEXECUTION_SUSPENDED;
+    int rB = asEXECUTION_SUSPENDED;
+    while (rA == asEXECUTION_SUSPENDED || rB == asEXECUTION_SUSPENDED) {
+        if (rA == asEXECUTION_SUSPENDED) rA = ctxA->Execute();
+        if (rB == asEXECUTION_SUSPENDED) rB = ctxB->Execute();
+    }
+
+    res.state = (rA == asEXECUTION_FINISHED && rB == asEXECUTION_FINISHED)
+                    ? asEXECUTION_FINISHED
+                    : (rA != asEXECUTION_FINISHED ? rA : rB);
+    if (res.state == asEXECUTION_FINISHED) {
+        res.ret = static_cast<int32_t>(ctxA->GetReturnDWord() + ctxB->GetReturnDWord());
+    }
+    totalSuspends = stA.suspends + stB.suspends;
+
+    ctxA->Release();
+    ctxB->Release();
+    CollectOutput(mod, res);
+    return res;
+}
+
+bool SaveModuleByteCode(asIScriptModule* mod, std::vector<uint8_t>& outBytes) {
+    if (!mod) return false;
+    outBytes.clear();
+    MemoryBinaryStream stream(outBytes);
+    return mod->SaveByteCode(&stream, false) >= 0;
+}
+
+asIScriptModule* LoadModuleByteCode(asIScriptEngine* engine,
+                                    std::string_view name,
+                                    const std::vector<uint8_t>& bytes) {
+    if (!engine || bytes.empty()) return nullptr;
+    std::string nameStr(name);
+    asIScriptModule* mod = engine->GetModule(nameStr.c_str(), asGM_ALWAYS_CREATE);
+    if (!mod) return nullptr;
+    std::vector<uint8_t> copy = bytes;
+    MemoryBinaryStream stream(copy);
+    if (mod->LoadByteCode(&stream, nullptr) < 0) return nullptr;
+    return mod;
+}
+
 RunResult BuildAndRun(asIScriptEngine* engine,
                       std::string_view name,
                       std::string_view code) {
@@ -153,6 +330,29 @@ RunResult BuildImportedSystemAndRun(asIScriptEngine* engine,
         return {};
     }
     return RunMain(mod);
+}
+
+void CollectEngineOpcodes(asIScriptEngine* engine, std::array<int, asBC_MAXBYTECODE>& counts) {
+    if (!engine) return;
+    auto* impl = static_cast<asCScriptEngine*>(engine);
+    for (asUINT i = 0; i < impl->scriptFunctions.GetLength(); ++i) {
+        asCScriptFunction* fn = impl->scriptFunctions[i];
+        if (!fn || !fn->scriptData) continue;
+        asUINT len = 0;
+        asDWORD* bc = fn->GetByteCode(&len);
+        if (!bc || len == 0) continue;
+        asDWORD* p = bc;
+        asDWORD* end = bc + len;
+        while (p < end) {
+            const auto op = static_cast<asEBCInstr>(*reinterpret_cast<const asBYTE*>(p));
+            if (op < asBC_MAXBYTECODE) {
+                counts[op]++;
+            }
+            const int sz = asBCTypeSize[asBCInfo[op].type];
+            if (sz <= 0) break;
+            p += sz;
+        }
+    }
 }
 
 bool FunctionHasOpcode(asIScriptFunction* fn, asEBCInstr expected) {
