@@ -5,10 +5,12 @@
 #include <stdint.h>
 
 #ifdef __cplusplus
+class asIScriptEngine;
 extern "C" {
+#else
+typedef struct asIScriptEngine asIScriptEngine;
 #endif
 
-typedef struct asIScriptEngine asIScriptEngine;
 typedef struct asjit_engine asjit_engine;
 
 typedef enum asjit_compile_mode {

@@ -22,6 +22,10 @@ struct JitEngine::Impl {
             compiler->DetachAllFunctions();
         }
         if (engine) {
+            // Reset interface version to 1 after detaching all jitFunction pointers:
+            // upstream AngelScript invokes jitCompiler->CleanFunction unconditionally when
+            // jitInterfaceVersion == 2 even if jitFunction == nullptr.
+            engine->SetEngineProperty(asEP_JIT_INTERFACE_VERSION, 1);
             engine->SetJITCompiler(nullptr);
             compiler.reset();
             engine->Release();
@@ -40,12 +44,26 @@ struct JitEngine::Impl {
     }
 };
 
-JitEngine::JitEngine(std::unique_ptr<Impl> impl) noexcept
-    : impl_(std::move(impl)) {}
+JitEngine::JitEngine(Impl* impl) noexcept
+    : impl_(impl) {}
 
-JitEngine::~JitEngine() = default;
-JitEngine::JitEngine(JitEngine&&) noexcept = default;
-JitEngine& JitEngine::operator=(JitEngine&&) noexcept = default;
+JitEngine::~JitEngine() {
+    delete impl_;
+}
+
+JitEngine::JitEngine(JitEngine&& other) noexcept
+    : impl_(other.impl_) {
+    other.impl_ = nullptr;
+}
+
+JitEngine& JitEngine::operator=(JitEngine&& other) noexcept {
+    if (this != &other) {
+        delete impl_;
+        impl_ = other.impl_;
+        other.impl_ = nullptr;
+    }
+    return *this;
+}
 
 std::unique_ptr<JitEngine> JitEngine::Create(asIScriptEngine& engine,
                                              JitConfig config,
@@ -65,7 +83,7 @@ std::unique_ptr<JitEngine> JitEngine::Create(asIScriptEngine& engine,
             if (outError) *outError = "Failed to bind asIJITCompilerV2 to AngelScript engine";
             return nullptr;
         }
-        return std::unique_ptr<JitEngine>(new JitEngine(std::move(impl)));
+        return std::unique_ptr<JitEngine>(new JitEngine(impl.release()));
     } catch (...) {
         if (outError) *outError = "Unexpected exception while initializing asjit::JitEngine";
         return nullptr;

@@ -7,6 +7,11 @@
 #include <cstddef>
 #include <cstdint>
 
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Winvalid-offsetof"
+#endif
+
 namespace asjit::bc {
 
 inline constexpr uint32_t kPtrSize   = static_cast<uint32_t>(sizeof(asPWORD));
@@ -61,3 +66,7 @@ inline constexpr uint32_t kDataStackNeeded   = static_cast<uint32_t>(offsetof(as
 inline constexpr uint32_t kDataJitFunction   = static_cast<uint32_t>(offsetof(asCScriptFunction::ScriptFunctionData, jitFunction));
 
 } // namespace asjit::bc
+
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif

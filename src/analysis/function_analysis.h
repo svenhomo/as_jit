@@ -24,6 +24,7 @@ struct ArchBudget {
 struct CfgInfo {
     std::vector<uint8_t>  needsLabel;
     std::vector<uint8_t>  isLoopHeader;
+    std::vector<uint8_t>  isOsrPoint;
     std::vector<uint8_t>  isBackedge;
     std::vector<uint16_t> loopDepth;
     std::vector<uint32_t> callSiteInstrIndices; // CALLINTF & CallPtr sites for IC profiling

@@ -94,6 +94,7 @@ int OnTier1HotspotPromote(asSVMRegisters* regs, FunctionEntry* entry, asPWORD ji
     asJITFunction tier2Fn = compiler->PromoteFunction(entry, CompileTier::Tier2Opt);
     if (!tier2Fn ||
         static_cast<CompileTier>(entry->tier.load(std::memory_order_acquire)) != CompileTier::Tier2Opt) {
+        entry->heat.store(0, std::memory_order_relaxed);
         return bc::kJitBcContinue;
     }
 

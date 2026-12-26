@@ -31,9 +31,9 @@ public:
 
 private:
     struct Impl;
-    explicit JitEngine(std::unique_ptr<Impl> impl) noexcept;
+    explicit JitEngine(Impl* impl) noexcept;
 
-    std::unique_ptr<Impl> impl_;
+    Impl* impl_ = nullptr;
 };
 
 } // namespace asjit

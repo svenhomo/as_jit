@@ -7,6 +7,7 @@ bool AnalyzeCfg(const bc::DecodedFunction& decoded, CfgInfo& out) {
     const size_t n = decoded.instructions.size();
     out.needsLabel.assign(n, 0);
     out.isLoopHeader.assign(n, 0);
+    out.isOsrPoint.assign(n, 0);
     out.isBackedge.assign(n, 0);
     out.loopDepth.assign(n, 0);
     out.callSiteInstrIndices.clear();
@@ -34,6 +35,21 @@ bool AnalyzeCfg(const bc::DecodedFunction& decoded, CfgInfo& out) {
                 if (out.loopDepth[k] < 16) {
                     out.loopDepth[k]++;
                 }
+            }
+        }
+    }
+
+    // Mark the JitEntry at each loop header (often immediately after asBC_SUSPEND) as an OSR point.
+    for (size_t i = 0; i < n; ++i) {
+        if (!out.isLoopHeader[i]) continue;
+        for (size_t k = i; k < n && k < i + 16; ++k) {
+            const asEBCInstr op = decoded.instructions[k].op;
+            if (op == asBC_JitEntry) {
+                out.isOsrPoint[k] = 1;
+                break;
+            }
+            if (bc::IsAnyBranch(op) || op == asBC_RET || op == asBC_JMPP) {
+                break;
             }
         }
     }

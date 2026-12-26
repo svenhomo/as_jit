@@ -309,7 +309,7 @@ bool CanUseFastScalarSysCall(const asCScriptFunction* function) noexcept {
             return false;
         }
     }
-    return sys->paramSize == function->parameterTypes.GetLength();
+    return static_cast<asUINT>(sys->paramSize) == function->parameterTypes.GetLength();
 }
 
 int FastScalarSysCall(asSVMRegisters* regs, asCScriptFunction* function) {

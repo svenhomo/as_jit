@@ -1,0 +1,254 @@
+#include "codegen/x86/x86_local_cache.h"
+#include "codegen/x86/x86_emit_context.h"
+
+namespace asjit::codegen::x86be {
+
+X86LocalCache::X86LocalCache(asmjit::x86::Compiler& cc,
+                             const asmjit::x86::Gp& fp,
+                             const analysis::LocalSlotPlan& plan,
+                             bool useAvx) noexcept
+    : cc_(cc), fp_(fp), plan_(plan), useAvx_(useAvx) {}
+
+void X86LocalCache::LoadAllFromFrame() {
+    if (!plan_.enabled) return;
+
+    gpRegs_.reserve(plan_.gpSlots.size());
+    for (const auto& slot : plan_.gpSlots) {
+        if constexpr (kIs64) {
+            if (slot.kind == analysis::SlotKind::Int64) {
+                asmjit::x86::Gp r = cc_.new_gp64("loc64");
+                cc_.mov(r, asmjit::x86::qword_ptr(fp_, -slot.offset * 4));
+                gpRegs_.push_back(r);
+                continue;
+            }
+        }
+        asmjit::x86::Gp r = cc_.new_gp32("loc32");
+        cc_.mov(r, asmjit::x86::dword_ptr(fp_, -slot.offset * 4));
+        gpRegs_.push_back(r);
+    }
+
+    fpRegs_.reserve(plan_.fpSlots.size());
+    for (const auto& slot : plan_.fpSlots) {
+        if (slot.kind == analysis::SlotKind::Float64) {
+            asmjit::x86::Vec r = cc_.new_xmm_sd("locF64");
+            const auto mem = asmjit::x86::qword_ptr(fp_, -slot.offset * 4);
+            if (useAvx_) cc_.vmovsd(r, mem);
+            else         cc_.movsd(r, mem);
+            fpRegs_.push_back(r);
+        } else {
+            asmjit::x86::Vec r = cc_.new_xmm_ss("locF32");
+            const auto mem = asmjit::x86::dword_ptr(fp_, -slot.offset * 4);
+            if (useAvx_) cc_.vmovss(r, mem);
+            else         cc_.movss(r, mem);
+            fpRegs_.push_back(r);
+        }
+    }
+}
+
+void X86LocalCache::FlushAll() {
+    if (!plan_.enabled) return;
+    for (size_t i = 0; i < gpRegs_.size(); ++i) {
+        const auto& slot = plan_.gpSlots[i];
+        if constexpr (kIs64) {
+            if (slot.kind == analysis::SlotKind::Int64) {
+                cc_.mov(asmjit::x86::qword_ptr(fp_, -slot.offset * 4), gpRegs_[i]);
+                continue;
+            }
+        }
+        cc_.mov(asmjit::x86::dword_ptr(fp_, -slot.offset * 4), gpRegs_[i]);
+    }
+    for (size_t i = 0; i < fpRegs_.size(); ++i) {
+        const auto& slot = plan_.fpSlots[i];
+        if (slot.kind == analysis::SlotKind::Float64) {
+            const auto mem = asmjit::x86::qword_ptr(fp_, -slot.offset * 4);
+            if (useAvx_) cc_.vmovsd(mem, fpRegs_[i]);
+            else         cc_.movsd(mem, fpRegs_[i]);
+        } else {
+            const auto mem = asmjit::x86::dword_ptr(fp_, -slot.offset * 4);
+            if (useAvx_) cc_.vmovss(mem, fpRegs_[i]);
+            else         cc_.movss(mem, fpRegs_[i]);
+        }
+    }
+}
+
+void X86LocalCache::ReloadAll() {
+    if (!plan_.enabled) return;
+    for (size_t i = 0; i < gpRegs_.size(); ++i) {
+        const auto& slot = plan_.gpSlots[i];
+        if constexpr (kIs64) {
+            if (slot.kind == analysis::SlotKind::Int64) {
+                cc_.mov(gpRegs_[i], asmjit::x86::qword_ptr(fp_, -slot.offset * 4));
+                continue;
+            }
+        }
+        cc_.mov(gpRegs_[i], asmjit::x86::dword_ptr(fp_, -slot.offset * 4));
+    }
+    for (size_t i = 0; i < fpRegs_.size(); ++i) {
+        const auto& slot = plan_.fpSlots[i];
+        if (slot.kind == analysis::SlotKind::Float64) {
+            const auto mem = asmjit::x86::qword_ptr(fp_, -slot.offset * 4);
+            if (useAvx_) cc_.vmovsd(fpRegs_[i], mem);
+            else         cc_.movsd(fpRegs_[i], mem);
+        } else {
+            const auto mem = asmjit::x86::dword_ptr(fp_, -slot.offset * 4);
+            if (useAvx_) cc_.vmovss(fpRegs_[i], mem);
+            else         cc_.movss(fpRegs_[i], mem);
+        }
+    }
+}
+
+void X86LocalCache::Load32(int32_t offset, const asmjit::x86::Gp& dst) const {
+    if (const int32_t idx = plan_.FindGpSlot(offset); idx >= 0) {
+        cc_.mov(dst, gpRegs_[static_cast<size_t>(idx)].r32());
+        return;
+    }
+    if (const int32_t fidx = plan_.FindFpSlot(offset); fidx >= 0) {
+        if (useAvx_) cc_.vmovd(dst, fpRegs_[static_cast<size_t>(fidx)]);
+        else         cc_.movd(dst, fpRegs_[static_cast<size_t>(fidx)]);
+        return;
+    }
+    cc_.mov(dst, asmjit::x86::dword_ptr(fp_, -offset * 4));
+}
+
+void X86LocalCache::Store32(int32_t offset, const asmjit::x86::Gp& src) const {
+    if (const int32_t idx = plan_.FindGpSlot(offset); idx >= 0) {
+        cc_.mov(gpRegs_[static_cast<size_t>(idx)].r32(), src);
+        return;
+    }
+    if (const int32_t fidx = plan_.FindFpSlot(offset); fidx >= 0) {
+        if (useAvx_) cc_.vmovd(fpRegs_[static_cast<size_t>(fidx)], src);
+        else         cc_.movd(fpRegs_[static_cast<size_t>(fidx)], src);
+        return;
+    }
+    cc_.mov(asmjit::x86::dword_ptr(fp_, -offset * 4), src);
+}
+
+void X86LocalCache::Load64Gp(int32_t offset, const asmjit::x86::Gp& dst64) const {
+    if constexpr (kIs64) {
+        if (const int32_t idx = plan_.FindGpSlot(offset); idx >= 0) {
+            cc_.mov(dst64, gpRegs_[static_cast<size_t>(idx)]);
+            return;
+        }
+        if (const int32_t fidx = plan_.FindFpSlot(offset); fidx >= 0) {
+            if (useAvx_) cc_.vmovq(dst64, fpRegs_[static_cast<size_t>(fidx)]);
+            else         cc_.movq(dst64, fpRegs_[static_cast<size_t>(fidx)]);
+            return;
+        }
+        cc_.mov(dst64, asmjit::x86::qword_ptr(fp_, -offset * 4));
+    }
+}
+
+void X86LocalCache::Store64Gp(int32_t offset, const asmjit::x86::Gp& src64) const {
+    if constexpr (kIs64) {
+        if (const int32_t idx = plan_.FindGpSlot(offset); idx >= 0) {
+            cc_.mov(gpRegs_[static_cast<size_t>(idx)], src64);
+            return;
+        }
+        if (const int32_t fidx = plan_.FindFpSlot(offset); fidx >= 0) {
+            if (useAvx_) cc_.vmovq(fpRegs_[static_cast<size_t>(fidx)], src64);
+            else         cc_.movq(fpRegs_[static_cast<size_t>(fidx)], src64);
+            return;
+        }
+        cc_.mov(asmjit::x86::qword_ptr(fp_, -offset * 4), src64);
+    }
+}
+
+void X86LocalCache::Load64Split(int32_t offset,
+                                const asmjit::x86::Gp& dstLo,
+                                const asmjit::x86::Gp& dstHi) const {
+    Load32(offset, dstLo);
+    Load32(offset - 1, dstHi);
+}
+
+void X86LocalCache::Store64Split(int32_t offset,
+                                 const asmjit::x86::Gp& srcLo,
+                                 const asmjit::x86::Gp& srcHi) const {
+    Store32(offset, srcLo);
+    Store32(offset - 1, srcHi);
+}
+
+void X86LocalCache::LoadPtr(int32_t offset, const asmjit::x86::Gp& dstPtr) const {
+    if constexpr (kIs64) {
+        Load64Gp(offset, dstPtr);
+    } else {
+        Load32(offset, dstPtr);
+    }
+}
+
+void X86LocalCache::StorePtr(int32_t offset, const asmjit::x86::Gp& srcPtr) const {
+    if constexpr (kIs64) {
+        Store64Gp(offset, srcPtr);
+    } else {
+        Store32(offset, srcPtr);
+    }
+}
+
+void X86LocalCache::LoadFloat(int32_t offset, const asmjit::x86::Vec& dstXmm) const {
+    if (const int32_t fidx = plan_.FindFpSlot(offset); fidx >= 0) {
+        if (useAvx_) cc_.vmovaps(dstXmm, fpRegs_[static_cast<size_t>(fidx)]);
+        else         cc_.movaps(dstXmm, fpRegs_[static_cast<size_t>(fidx)]);
+        return;
+    }
+    if (const int32_t gidx = plan_.FindGpSlot(offset); gidx >= 0) {
+        if (useAvx_) cc_.vmovd(dstXmm, gpRegs_[static_cast<size_t>(gidx)].r32());
+        else         cc_.movd(dstXmm, gpRegs_[static_cast<size_t>(gidx)].r32());
+        return;
+    }
+    const auto mem = asmjit::x86::dword_ptr(fp_, -offset * 4);
+    if (useAvx_) cc_.vmovss(dstXmm, mem);
+    else         cc_.movss(dstXmm, mem);
+}
+
+void X86LocalCache::StoreFloat(int32_t offset, const asmjit::x86::Vec& srcXmm) const {
+    if (const int32_t fidx = plan_.FindFpSlot(offset); fidx >= 0) {
+        if (useAvx_) cc_.vmovaps(fpRegs_[static_cast<size_t>(fidx)], srcXmm);
+        else         cc_.movaps(fpRegs_[static_cast<size_t>(fidx)], srcXmm);
+        return;
+    }
+    if (const int32_t gidx = plan_.FindGpSlot(offset); gidx >= 0) {
+        if (useAvx_) cc_.vmovd(gpRegs_[static_cast<size_t>(gidx)].r32(), srcXmm);
+        else         cc_.movd(gpRegs_[static_cast<size_t>(gidx)].r32(), srcXmm);
+        return;
+    }
+    const auto mem = asmjit::x86::dword_ptr(fp_, -offset * 4);
+    if (useAvx_) cc_.vmovss(mem, srcXmm);
+    else         cc_.movss(mem, srcXmm);
+}
+
+void X86LocalCache::LoadDouble(int32_t offset, const asmjit::x86::Vec& dstXmm) const {
+    if (const int32_t fidx = plan_.FindFpSlot(offset); fidx >= 0) {
+        if (useAvx_) cc_.vmovapd(dstXmm, fpRegs_[static_cast<size_t>(fidx)]);
+        else         cc_.movapd(dstXmm, fpRegs_[static_cast<size_t>(fidx)]);
+        return;
+    }
+    if constexpr (kIs64) {
+        if (const int32_t gidx = plan_.FindGpSlot(offset); gidx >= 0) {
+            if (useAvx_) cc_.vmovq(dstXmm, gpRegs_[static_cast<size_t>(gidx)]);
+            else         cc_.movq(dstXmm, gpRegs_[static_cast<size_t>(gidx)]);
+            return;
+        }
+    }
+    const auto mem = asmjit::x86::qword_ptr(fp_, -offset * 4);
+    if (useAvx_) cc_.vmovsd(dstXmm, mem);
+    else         cc_.movsd(dstXmm, mem);
+}
+
+void X86LocalCache::StoreDouble(int32_t offset, const asmjit::x86::Vec& srcXmm) const {
+    if (const int32_t fidx = plan_.FindFpSlot(offset); fidx >= 0) {
+        if (useAvx_) cc_.vmovapd(fpRegs_[static_cast<size_t>(fidx)], srcXmm);
+        else         cc_.movapd(fpRegs_[static_cast<size_t>(fidx)], srcXmm);
+        return;
+    }
+    if constexpr (kIs64) {
+        if (const int32_t gidx = plan_.FindGpSlot(offset); gidx >= 0) {
+            if (useAvx_) cc_.vmovq(gpRegs_[static_cast<size_t>(gidx)], srcXmm);
+            else         cc_.movq(gpRegs_[static_cast<size_t>(gidx)], srcXmm);
+            return;
+        }
+    }
+    const auto mem = asmjit::x86::qword_ptr(fp_, -offset * 4);
+    if (useAvx_) cc_.vmovsd(mem, srcXmm);
+    else         cc_.movsd(mem, srcXmm);
+}
+
+} // namespace asjit::codegen::x86be
