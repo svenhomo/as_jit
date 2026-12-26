@@ -1,0 +1,6 @@
+[submodule "thirdparty/angelscript"]
+	path = thirdparty/angelscript
+	url = https://github.com/anjo76/angelscript.git
+[submodule "thirdparty/asmjit"]
+	path = thirdparty/asmjit
+	url = https://github.com/asmjit/asmjit.git
