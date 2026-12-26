@@ -12,6 +12,7 @@ namespace asjit::codegen::x86be {
 namespace {
 
 bool EmitNativeDirectScriptCall(X86EmitContext& ctx,
+                                size_t index,
                                 asCScriptFunction* target,
                                 const bc::Instruction& inst,
                                 const asDWORD* ip) {
@@ -24,9 +25,9 @@ bool EmitNativeDirectScriptCall(X86EmitContext& ctx,
     Label done;
 
     if (nativeCandidate) {
-        ctx.FlushLocals();
         slow = cc.new_label();
         done = cc.new_label();
+        Label flushExit = cc.new_label();
 
         x86::Gp jitFn = cc.new_gp_ptr("callJit");
         x86::Gp c = cc.new_gp_ptr("callCtx");
@@ -117,12 +118,21 @@ bool EmitNativeDirectScriptCall(X86EmitContext& ctx,
         nativeInv->set_arg(0, ctx.regs);
         nativeInv->set_arg(1, Imm(1));
 
-        ctx.ReloadLocals();
         cc.cmp(x86::dword_ptr(c, bc::kCtxStatus), static_cast<int32_t>(asEXECUTION_ACTIVE));
-        cc.jne(ctx.exitLabel);
+        cc.jne(flushExit);
         cc.cmp(savedLen, x86::dword_ptr(c, bc::kCtxCallStack + bc::kArrayLength));
-        cc.jne(ctx.exitLabel);
+        cc.jne(flushExit);
+        if (ctx.fa.catches.catchTarget[index] >= 0) {
+            x86::Gp nextPc = cc.new_gp_ptr("nextPc");
+            ctx.MovImmPtr(nextPc, ip + inst.size);
+            cc.cmp(ctx.PtrMem(ctx.regs, bc::kRegProgramPointer), nextPc);
+            cc.jne(flushExit);
+        }
         cc.jmp(done);
+
+        cc.bind(flushExit);
+        ctx.FlushLocals();
+        cc.jmp(ctx.exitLabel);
 
         cc.bind(slow);
     }
@@ -145,6 +155,7 @@ bool EmitNativeDirectScriptCall(X86EmitContext& ctx,
 }
 
 EmitStatus EmitGuardedInlineCall(X86EmitContext& ctx,
+                                 size_t index,
                                  const analysis::CallSitePlan& plan,
                                  const bc::Instruction& inst,
                                  const asDWORD* ip,
@@ -170,8 +181,8 @@ EmitStatus EmitGuardedInlineCall(X86EmitContext& ctx,
         cc.jz(slow);
 
         InvokeNode* guard = nullptr;
-        if (ctx.SafeInvoke(Out(guard), Imm(reinterpret_cast<intptr_t>(&bc::helpers::MatchesVirtualMethod)),
-                           FuncSignature::build<bool, void*, int, asCScriptFunction*>()) != Error::kOk) {
+        if (ctx.InvokeNoFlush(Out(guard), Imm(reinterpret_cast<intptr_t>(&bc::helpers::MatchesVirtualMethod)),
+                              FuncSignature::build<bool, void*, int, asCScriptFunction*>()) != Error::kOk) {
             return EmitStatus::Error;
         }
         guard->set_arg(0, obj);
@@ -193,7 +204,7 @@ EmitStatus EmitGuardedInlineCall(X86EmitContext& ctx,
 
     if (plan.kind == analysis::CallSitePlanKind::VirtualDevirtDirect ||
         plan.kind == analysis::CallSitePlanKind::IndirectDevirtDirect) {
-        if (!EmitNativeDirectScriptCall(ctx, plan.target, inst, ip)) return EmitStatus::Error;
+        if (!EmitNativeDirectScriptCall(ctx, index, plan.target, inst, ip)) return EmitStatus::Error;
         cc.jmp(done);
     } else {
         if (!EmitInlineScriptBody(ctx, plan.body, fastDone)) return EmitStatus::Error;
@@ -212,7 +223,7 @@ EmitStatus EmitGuardedInlineCall(X86EmitContext& ctx,
     if (isVirtual || isIndirect) {
         if (!ctx.EmitHelperCall(inst, ip)) return EmitStatus::Error;
     } else {
-        if (!EmitNativeDirectScriptCall(ctx, plan.target, inst, ip)) return EmitStatus::Error;
+        if (!EmitNativeDirectScriptCall(ctx, index, plan.target, inst, ip)) return EmitStatus::Error;
     }
     cc.bind(done);
     return EmitStatus::Success;
@@ -245,8 +256,8 @@ EmitStatus EmitCalls(X86EmitContext& ctx,
         ctx.StoreImmPtr(ctx.PtrMem(ctx.regs, bc::kRegProgramPointer), ip);
 
         InvokeNode* inv = nullptr;
-        if (ctx.SafeInvoke(Out(inv), Imm(reinterpret_cast<intptr_t>(&bc::helpers::CreateScriptObject)),
-                           FuncSignature::build<void*, asSVMRegisters*, asCObjectType*>()) != Error::kOk) {
+        if (ctx.InvokeNoFlush(Out(inv), Imm(reinterpret_cast<intptr_t>(&bc::helpers::CreateScriptObject)),
+                              FuncSignature::build<void*, asSVMRegisters*, asCObjectType*>()) != Error::kOk) {
             return EmitStatus::Error;
         }
         inv->set_arg(0, ctx.regs);
@@ -287,14 +298,14 @@ EmitStatus EmitCalls(X86EmitContext& ctx,
             ctx.StoreImmPtr(ctx.PtrMem(ctx.regs, bc::kRegProgramPointer), ip + inst.size);
             cc.jmp(done);
             cc.bind(slow);
-            if (!EmitNativeDirectScriptCall(ctx, target, inst, ip)) return EmitStatus::Error;
+            if (!EmitNativeDirectScriptCall(ctx, index, target, inst, ip)) return EmitStatus::Error;
             cc.bind(done);
             return EmitStatus::Success;
         }
         if (plan.kind == analysis::CallSitePlanKind::DirectInline) {
-            return EmitGuardedInlineCall(ctx, plan, inst, ip, false, false);
+            return EmitGuardedInlineCall(ctx, index, plan, inst, ip, false, false);
         }
-        return EmitNativeDirectScriptCall(ctx, target, inst, ip) ? EmitStatus::Success : EmitStatus::Error;
+        return EmitNativeDirectScriptCall(ctx, index, target, inst, ip) ? EmitStatus::Success : EmitStatus::Error;
     }
 
     case asBC_CALLINTF: {
@@ -320,7 +331,7 @@ EmitStatus EmitCalls(X86EmitContext& ctx,
         }
         if (plan.kind == analysis::CallSitePlanKind::VirtualDevirtInline ||
             plan.kind == analysis::CallSitePlanKind::VirtualDevirtDirect) {
-            return EmitGuardedInlineCall(ctx, plan, inst, ip, true, false);
+            return EmitGuardedInlineCall(ctx, index, plan, inst, ip, true, false);
         }
         return EmitStatus::Unhandled;
     }
@@ -353,7 +364,7 @@ EmitStatus EmitCalls(X86EmitContext& ctx,
         }
         if (plan.kind == analysis::CallSitePlanKind::IndirectDevirtInline ||
             plan.kind == analysis::CallSitePlanKind::IndirectDevirtDirect) {
-            return EmitGuardedInlineCall(ctx, plan, inst, ip, false, true);
+            return EmitGuardedInlineCall(ctx, index, plan, inst, ip, false, true);
         }
         if (plan.kind == analysis::CallSitePlanKind::IndirectDevirtFastSys && plan.target) {
             if (const auto fastHelper = bc::helpers::GetFastSysHelper(plan.target)) {
@@ -369,8 +380,8 @@ EmitStatus EmitCalls(X86EmitContext& ctx,
                 ctx.StoreImmPtr(ctx.PtrMem(ctx.regs, bc::kRegProgramPointer), ip);
                 x86::Gp popDwords = cc.new_gp32("popDw");
                 InvokeNode* inv = nullptr;
-                if (ctx.SafeInvoke(Out(inv), Imm(reinterpret_cast<intptr_t>(fastHelper)),
-                                   FuncSignature::build<int, asSVMRegisters*, asCScriptFunction*>()) != Error::kOk) {
+                if (ctx.InvokeNoFlush(Out(inv), Imm(reinterpret_cast<intptr_t>(fastHelper)),
+                                      FuncSignature::build<int, asSVMRegisters*, asCScriptFunction*>()) != Error::kOk) {
                     return EmitStatus::Error;
                 }
                 inv->set_arg(0, ctx.regs);
@@ -459,8 +470,8 @@ EmitStatus EmitCalls(X86EmitContext& ctx,
         ctx.StoreImmPtr(ctx.PtrMem(ctx.regs, bc::kRegProgramPointer), ip);
         x86::Gp popDwords = cc.new_gp32("popDw");
         InvokeNode* inv = nullptr;
-        if (ctx.SafeInvoke(Out(inv), Imm(reinterpret_cast<intptr_t>(fastHelper)),
-                           FuncSignature::build<int, asSVMRegisters*, asCScriptFunction*>()) != Error::kOk) {
+        if (ctx.InvokeNoFlush(Out(inv), Imm(reinterpret_cast<intptr_t>(fastHelper)),
+                              FuncSignature::build<int, asSVMRegisters*, asCScriptFunction*>()) != Error::kOk) {
             return EmitStatus::Error;
         }
         inv->set_arg(0, ctx.regs);
@@ -528,8 +539,8 @@ EmitStatus EmitCalls(X86EmitContext& ctx,
         x86::Gp popDwords = cc.new_gp32("popDw");
         InvokeNode* inv = nullptr;
         if (fastHelper) {
-            if (ctx.SafeInvoke(Out(inv), Imm(reinterpret_cast<intptr_t>(fastHelper)),
-                               FuncSignature::build<int, asSVMRegisters*, asCScriptFunction*>()) != Error::kOk) {
+            if (ctx.InvokeNoFlush(Out(inv), Imm(reinterpret_cast<intptr_t>(fastHelper)),
+                                  FuncSignature::build<int, asSVMRegisters*, asCScriptFunction*>()) != Error::kOk) {
                 return EmitStatus::Error;
             }
             inv->set_arg(0, ctx.regs);

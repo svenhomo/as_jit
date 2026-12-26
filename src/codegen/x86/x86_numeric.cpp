@@ -363,8 +363,8 @@ EmitStatus EmitNumeric(X86EmitContext& ctx,
             cc.lea(outPtr, outMem);
             InvokeNode* inv = nullptr;
             const auto target = (inst.op == asBC_DIVi64) ? &DivI64Helper : &ModI64Helper;
-            if (ctx.SafeInvoke(Out(inv), Imm(reinterpret_cast<intptr_t>(target)),
-                               FuncSignature::build<void, asDWORD, asDWORD, asDWORD, asDWORD, asDWORD*>()) != Error::kOk) {
+            if (ctx.InvokeNoFlush(Out(inv), Imm(reinterpret_cast<intptr_t>(target)),
+                                  FuncSignature::build<void, asDWORD, asDWORD, asDWORD, asDWORD, asDWORD*>()) != Error::kOk) {
                 return EmitStatus::Error;
             }
             inv->set_arg(0, aLo);
@@ -416,8 +416,8 @@ EmitStatus EmitNumeric(X86EmitContext& ctx,
             cc.lea(outPtr, outMem);
             InvokeNode* inv = nullptr;
             const auto target = (inst.op == asBC_DIVu64) ? &DivU64Helper : &ModU64Helper;
-            if (ctx.SafeInvoke(Out(inv), Imm(reinterpret_cast<intptr_t>(target)),
-                               FuncSignature::build<void, asDWORD, asDWORD, asDWORD, asDWORD, asDWORD*>()) != Error::kOk) {
+            if (ctx.InvokeNoFlush(Out(inv), Imm(reinterpret_cast<intptr_t>(target)),
+                                  FuncSignature::build<void, asDWORD, asDWORD, asDWORD, asDWORD, asDWORD*>()) != Error::kOk) {
                 return EmitStatus::Error;
             }
             inv->set_arg(0, aLo);
@@ -604,8 +604,8 @@ EmitStatus EmitNumeric(X86EmitContext& ctx,
             lc.Load32(asBC_SWORDARG1(ip), aBits);
             lc.Load32(asBC_SWORDARG2(ip), bBits);
             InvokeNode* inv = nullptr;
-            if (ctx.SafeInvoke(Out(inv), Imm(reinterpret_cast<intptr_t>(&ModFloatBits)),
-                               FuncSignature::build<asDWORD, asDWORD, asDWORD>()) != Error::kOk) {
+            if (ctx.InvokeNoFlush(Out(inv), Imm(reinterpret_cast<intptr_t>(&ModFloatBits)),
+                                  FuncSignature::build<asDWORD, asDWORD, asDWORD>()) != Error::kOk) {
                 return EmitStatus::Error;
             }
             inv->set_arg(0, aBits);
@@ -674,28 +674,37 @@ EmitStatus EmitNumeric(X86EmitContext& ctx,
 
     case asBC_NEGf: {
         const int32_t off = asBC_SWORDARG0(ip);
-        x86::Gp v = cc.new_gp32("negf");
-        lc.Load32(off, v);
-        cc.xor_(v, Imm(uint32_t{0x80000000u}));
-        lc.Store32(off, v);
+        x86::Vec v = cc.new_xmm_ss("negf");
+        const x86::Mem signMask = cc.new_uint32_const(ConstPoolScope::kLocal, 0x80000000u);
+        lc.LoadFloat(off, v);
+        if (ctx.UseAvx()) {
+            x86::Vec m = cc.new_xmm_ss("negfm");
+            cc.vmovss(m, signMask);
+            cc.vxorps(v, v, m);
+        } else {
+            x86::Vec m = cc.new_xmm_ss("negfm");
+            cc.movss(m, signMask);
+            cc.xorps(v, m);
+        }
+        lc.StoreFloat(off, v);
         return EmitStatus::Success;
     }
 
     case asBC_NEGd: {
         const int32_t off = asBC_SWORDARG0(ip);
-        if constexpr (kIs64) {
-            x86::Gp v = cc.new_gp64("negd");
-            x86::Gp sign = cc.new_gp64("sign");
-            lc.Load64Gp(off, v);
-            cc.mov(sign, Imm(static_cast<int64_t>(0x8000000000000000ULL)));
-            cc.xor_(v, sign);
-            lc.Store64Gp(off, v);
+        x86::Vec v = cc.new_xmm_sd("negd");
+        const x86::Mem signMask = cc.new_uint64_const(ConstPoolScope::kLocal, 0x8000000000000000ULL);
+        lc.LoadDouble(off, v);
+        if (ctx.UseAvx()) {
+            x86::Vec m = cc.new_xmm_sd("negdm");
+            cc.vmovsd(m, signMask);
+            cc.vxorpd(v, v, m);
         } else {
-            x86::Gp hi = cc.new_gp32("negdHi");
-            lc.Load32(off - 1, hi);
-            cc.xor_(hi, Imm(uint32_t{0x80000000u}));
-            lc.Store32(off - 1, hi);
+            x86::Vec m = cc.new_xmm_sd("negdm");
+            cc.movsd(m, signMask);
+            cc.xorpd(v, m);
         }
+        lc.StoreDouble(off, v);
         return EmitStatus::Success;
     }
 
@@ -890,6 +899,15 @@ EmitStatus EmitNumeric(X86EmitContext& ctx,
     case asBC_CmpPtr: {
         const bool isUnsigned = (inst.op == asBC_CMPu || inst.op == asBC_CMPIu || inst.op == asBC_CmpPtr);
         const bool isPtrCmp = (inst.op == asBC_CmpPtr);
+        const bool isFused = ctx.fa.peephole.cmpFusions[index].branchDelta != 0;
+
+        x86::Gp gt, lt;
+        if (!isFused) {
+            gt = cc.new_gp32("gt");
+            lt = cc.new_gp32("lt");
+            cc.xor_(gt, gt);
+            cc.xor_(lt, lt);
+        }
 
         if (isPtrCmp) {
             x86::Gp x = cc.new_gp_ptr("px");
@@ -911,16 +929,12 @@ EmitStatus EmitNumeric(X86EmitContext& ctx,
             }
         }
 
-        if (ctx.fa.peephole.cmpFusions[index].branchDelta != 0) {
+        if (isFused) {
             return EmitFusedBranchAfterCmp(ctx, index, isUnsigned) ? EmitStatus::Success : EmitStatus::Error;
         }
 
-        x86::Gp gt = cc.new_gp32("gt");
-        x86::Gp lt = cc.new_gp32("lt");
         cc.set(isUnsigned ? x86::CondCode::kUnsignedGT : x86::CondCode::kSignedGT, gt.r8());
         cc.set(isUnsigned ? x86::CondCode::kUnsignedLT : x86::CondCode::kSignedLT, lt.r8());
-        cc.movzx(gt, gt.r8());
-        cc.movzx(lt, lt.r8());
         cc.sub(gt, lt);
         cc.mov(x86::dword_ptr(ctx.regs, bc::kRegValueRegister), gt);
         return EmitStatus::Success;
@@ -930,20 +944,24 @@ EmitStatus EmitNumeric(X86EmitContext& ctx,
     case asBC_CMPu64: {
         const bool isUnsigned = (inst.op == asBC_CMPu64);
         if constexpr (kIs64) {
+            const bool isFused = ctx.fa.peephole.cmpFusions[index].branchDelta != 0;
+            x86::Gp gt, lt;
+            if (!isFused) {
+                gt = cc.new_gp32("gt");
+                lt = cc.new_gp32("lt");
+                cc.xor_(gt, gt);
+                cc.xor_(lt, lt);
+            }
             x86::Gp a = cc.new_gp64("a64");
             x86::Gp b = cc.new_gp64("b64");
             lc.Load64Gp(asBC_SWORDARG0(ip), a);
             lc.Load64Gp(asBC_SWORDARG1(ip), b);
             cc.cmp(a, b);
-            if (ctx.fa.peephole.cmpFusions[index].branchDelta != 0) {
+            if (isFused) {
                 return EmitFusedBranchAfterCmp(ctx, index, isUnsigned) ? EmitStatus::Success : EmitStatus::Error;
             }
-            x86::Gp gt = cc.new_gp32("gt");
-            x86::Gp lt = cc.new_gp32("lt");
             cc.set(isUnsigned ? x86::CondCode::kUnsignedGT : x86::CondCode::kSignedGT, gt.r8());
             cc.set(isUnsigned ? x86::CondCode::kUnsignedLT : x86::CondCode::kSignedLT, lt.r8());
-            cc.movzx(gt, gt.r8());
-            cc.movzx(lt, lt.r8());
             cc.sub(gt, lt);
             cc.mov(x86::dword_ptr(ctx.regs, bc::kRegValueRegister), gt);
         } else {

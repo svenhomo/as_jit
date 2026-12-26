@@ -6,43 +6,69 @@ namespace asjit::codegen::x86be {
 X86LocalCache::X86LocalCache(asmjit::x86::Compiler& cc,
                              const asmjit::x86::Gp& fp,
                              const analysis::LocalSlotPlan& plan,
-                             bool useAvx) noexcept
-    : cc_(cc), fp_(fp), plan_(plan), useAvx_(useAvx) {}
-
-void X86LocalCache::LoadAllFromFrame() {
+                             bool useAvx)
+    : cc_(cc), fp_(fp), plan_(plan), useAvx_(useAvx) {
     if (!plan_.enabled) return;
 
     gpRegs_.reserve(plan_.gpSlots.size());
     for (const auto& slot : plan_.gpSlots) {
         if constexpr (kIs64) {
             if (slot.kind == analysis::SlotKind::Int64) {
-                asmjit::x86::Gp r = cc_.new_gp64("loc64");
-                cc_.mov(r, asmjit::x86::qword_ptr(fp_, -slot.offset * 4));
-                gpRegs_.push_back(r);
+                gpRegs_.push_back(cc_.new_gp64("loc64"));
                 continue;
             }
         }
-        asmjit::x86::Gp r = cc_.new_gp32("loc32");
-        cc_.mov(r, asmjit::x86::dword_ptr(fp_, -slot.offset * 4));
-        gpRegs_.push_back(r);
+        gpRegs_.push_back(cc_.new_gp32("loc32"));
     }
 
     fpRegs_.reserve(plan_.fpSlots.size());
     for (const auto& slot : plan_.fpSlots) {
         if (slot.kind == analysis::SlotKind::Float64) {
-            asmjit::x86::Vec r = cc_.new_xmm_sd("locF64");
-            const auto mem = asmjit::x86::qword_ptr(fp_, -slot.offset * 4);
-            if (useAvx_) cc_.vmovsd(r, mem);
-            else         cc_.movsd(r, mem);
-            fpRegs_.push_back(r);
+            fpRegs_.push_back(cc_.new_xmm_sd("locF64"));
         } else {
-            asmjit::x86::Vec r = cc_.new_xmm_ss("locF32");
-            const auto mem = asmjit::x86::dword_ptr(fp_, -slot.offset * 4);
-            if (useAvx_) cc_.vmovss(r, mem);
-            else         cc_.movss(r, mem);
-            fpRegs_.push_back(r);
+            fpRegs_.push_back(cc_.new_xmm_ss("locF32"));
         }
     }
+}
+
+void X86LocalCache::LoadEntryFromFrame() {
+    if (!plan_.enabled) return;
+    for (size_t i = 0; i < gpRegs_.size(); ++i) {
+        const auto& slot = plan_.gpSlots[i];
+        if (slot.offset > 0) {
+            // 0-latency zero-idiom defines vreg for RA without reading uninitialized stack frame
+            cc_.xor_(gpRegs_[i].r32(), gpRegs_[i].r32());
+            continue;
+        }
+        if constexpr (kIs64) {
+            if (slot.kind == analysis::SlotKind::Int64) {
+                cc_.mov(gpRegs_[i], asmjit::x86::qword_ptr(fp_, -slot.offset * 4));
+                continue;
+            }
+        }
+        cc_.mov(gpRegs_[i], asmjit::x86::dword_ptr(fp_, -slot.offset * 4));
+    }
+    for (size_t i = 0; i < fpRegs_.size(); ++i) {
+        const auto& slot = plan_.fpSlots[i];
+        if (slot.offset > 0) {
+            if (useAvx_) cc_.vxorps(fpRegs_[i], fpRegs_[i], fpRegs_[i]);
+            else         cc_.xorps(fpRegs_[i], fpRegs_[i]);
+            continue;
+        }
+        if (slot.kind == analysis::SlotKind::Float64) {
+            const auto mem = asmjit::x86::qword_ptr(fp_, -slot.offset * 4);
+            if (useAvx_) cc_.vmovsd(fpRegs_[i], mem);
+            else         cc_.movsd(fpRegs_[i], mem);
+        } else {
+            const auto mem = asmjit::x86::dword_ptr(fp_, -slot.offset * 4);
+            if (useAvx_) cc_.vmovss(fpRegs_[i], mem);
+            else         cc_.movss(fpRegs_[i], mem);
+        }
+    }
+}
+
+void X86LocalCache::LoadAllFromFrame() {
+    ReloadAll();
 }
 
 void X86LocalCache::FlushAll() {
@@ -160,6 +186,21 @@ void X86LocalCache::Store64Gp(int32_t offset, const asmjit::x86::Gp& src64) cons
 void X86LocalCache::Load64Split(int32_t offset,
                                 const asmjit::x86::Gp& dstLo,
                                 const asmjit::x86::Gp& dstHi) const {
+    if (const int32_t fidx = plan_.FindFpSlot(offset);
+        fidx >= 0 && plan_.fpSlots[static_cast<size_t>(fidx)].kind == analysis::SlotKind::Float64) {
+        const auto& r = fpRegs_[static_cast<size_t>(fidx)];
+        asmjit::x86::Vec hi = cc_.new_xmm("hi64");
+        if (useAvx_) {
+            cc_.vmovd(dstLo, r);
+            cc_.vpshufd(hi, r, 1);
+            cc_.vmovd(dstHi, hi);
+        } else {
+            cc_.movd(dstLo, r);
+            cc_.pshufd(hi, r, 1);
+            cc_.movd(dstHi, hi);
+        }
+        return;
+    }
     Load32(offset, dstLo);
     Load32(offset - 1, dstHi);
 }
@@ -167,6 +208,23 @@ void X86LocalCache::Load64Split(int32_t offset,
 void X86LocalCache::Store64Split(int32_t offset,
                                  const asmjit::x86::Gp& srcLo,
                                  const asmjit::x86::Gp& srcHi) const {
+    if (const int32_t fidx = plan_.FindFpSlot(offset);
+        fidx >= 0 && plan_.fpSlots[static_cast<size_t>(fidx)].kind == analysis::SlotKind::Float64) {
+        const auto& r = fpRegs_[static_cast<size_t>(fidx)];
+        asmjit::x86::Vec lo = cc_.new_xmm("lo64");
+        asmjit::x86::Vec hi = cc_.new_xmm("hi64");
+        if (useAvx_) {
+            cc_.vmovd(lo, srcLo);
+            cc_.vmovd(hi, srcHi);
+            cc_.vpunpckldq(r, lo, hi);
+        } else {
+            cc_.movd(lo, srcLo);
+            cc_.movd(hi, srcHi);
+            cc_.punpckldq(lo, hi);
+            cc_.movapd(r, lo);
+        }
+        return;
+    }
     Store32(offset, srcLo);
     Store32(offset - 1, srcHi);
 }

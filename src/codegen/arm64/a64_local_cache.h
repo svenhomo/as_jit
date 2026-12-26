@@ -18,6 +18,7 @@ public:
 
     [[nodiscard]] bool Enabled() const noexcept { return plan_.enabled; }
 
+    void LoadEntryFromFrame();
     void LoadAllFromFrame();
     void FlushAll();
     void ReloadAll();

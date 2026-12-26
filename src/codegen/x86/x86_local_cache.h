@@ -14,8 +14,9 @@ public:
     X86LocalCache(asmjit::x86::Compiler& cc,
                   const asmjit::x86::Gp& fp,
                   const analysis::LocalSlotPlan& plan,
-                  bool useAvx) noexcept;
+                  bool useAvx);
 
+    void LoadEntryFromFrame();
     void LoadAllFromFrame();
     void FlushAll();
     void ReloadAll();

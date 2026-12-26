@@ -1,6 +1,7 @@
 #include "analysis/local_slot_analyzer.h"
 #include "bytecode/bc_traits.h"
 
+#include <as_objecttype.h>
 #include <as_scriptfunction.h>
 
 #include <algorithm>
@@ -94,7 +95,8 @@ void AnalyzeLocalSlots(asCScriptFunction* fn,
 
     const size_t n = decoded.instructions.size();
     const uint32_t varSpace = fn->scriptData->variableSpace;
-    if (varSpace == 0 || n < 8) return;
+    const asUINT paramCount = fn->parameterTypes.GetLength();
+    if ((varSpace == 0 && paramCount == 0) || n < 8) return;
 
     // Count call boundaries & loops to avoid caching in tiny call-heavy straight-line functions
     uint32_t callCount = 0;
@@ -103,7 +105,7 @@ void AnalyzeLocalSlots(asCScriptFunction* fn,
         if (bc::IsCallBoundary(decoded.instructions[i].op)) ++callCount;
         if (cfg.loopDepth[i] > maxLoopDepth) maxLoopDepth = cfg.loopDepth[i];
     }
-    if (maxLoopDepth == 0 && (n < 16 || callCount > 3)) {
+    if (maxLoopDepth == 0 && (n < 10 || callCount > 3)) {
         return;
     }
     if (n > 512 && maxLoopDepth == 0) {
@@ -113,9 +115,35 @@ void AnalyzeLocalSlots(asCScriptFunction* fn,
     std::unordered_set<int32_t> excluded;
     auto excludeRange = [&](int32_t highOff, int32_t dwords) {
         for (int32_t k = 0; k < dwords; ++k) {
-            if (highOff - k > 0) excluded.insert(highOff - k);
+            excluded.insert(highOff - k);
         }
     };
+
+    // Map parameter layout (offsets <= 0): allow non-reference primitive value parameters,
+    // exclude `this`, hidden return-on-stack pointer, and all reference/object/funcdef parameters.
+    int32_t paramPos = 0;
+    if (fn->objectType) {
+        excludeRange(0, AS_PTR_SIZE);
+        paramPos = -AS_PTR_SIZE;
+    }
+    const bool isCtorOrDtor = fn->objectType &&
+        (fn->name == fn->objectType->name || (fn->name.GetLength() > 0 && fn->name[0] == '~'));
+    if (!isCtorOrDtor && fn->DoesReturnOnStack()) {
+        excludeRange(paramPos, AS_PTR_SIZE);
+        paramPos -= AS_PTR_SIZE;
+    }
+    for (asUINT p = 0; p < paramCount; ++p) {
+        const asCDataType& dt = fn->parameterTypes[p];
+        int32_t dwords = dt.GetSizeOnStackDWords();
+        if (dwords < 1) dwords = 1;
+        const bool isPrimitiveVal = !dt.IsReference() && !dt.IsObject() && !dt.IsFuncdef() &&
+                                    (dwords == 1 || dwords == 2);
+        if (!isPrimitiveVal) {
+            excludeRange(paramPos, dwords);
+        }
+        paramPos -= dwords;
+    }
+    const int32_t minParamOff = paramPos + 1;
 
     // Helper: exclude full variable span if present in AngelScript variable metadata
     auto excludeVariableAt = [&](int32_t offset) {
@@ -123,7 +151,7 @@ void AnalyzeLocalSlots(asCScriptFunction* fn,
         const auto& vars = fn->scriptData->variables;
         for (asUINT v = 0; v < vars.GetLength(); ++v) {
             const asSScriptVariable* var = vars[v];
-            if (!var || var->stackOffset <= 0) continue;
+            if (!var) continue;
             int32_t dwords = var->type.GetSizeOnStackDWords();
             if (dwords < 1) dwords = 1;
             if (offset <= var->stackOffset && offset > var->stackOffset - dwords) {
@@ -156,10 +184,18 @@ void AnalyzeLocalSlots(asCScriptFunction* fn,
     std::unordered_map<int32_t, SlotAccumulator> usage;
 
     auto record = [&](int32_t off, RawKind kind, bool isWide, uint32_t weight) {
-        if (off <= 0 || static_cast<uint32_t>(off) > varSpace) return;
-        if (isWide && off <= 1) {
-            excluded.insert(off);
-            return;
+        if (off > 0) {
+            if (static_cast<uint32_t>(off) > varSpace) return;
+            if (isWide && off <= 1) {
+                excluded.insert(off);
+                return;
+            }
+        } else {
+            if (off < minParamOff) return;
+            if (isWide && off - 1 < minParamOff) {
+                excluded.insert(off);
+                return;
+            }
         }
         MergeKind(usage[off], kind, isWide, weight);
     };
@@ -393,6 +429,8 @@ void AnalyzeLocalSlots(asCScriptFunction* fn,
         case asBC_fTOi:
         case asBC_uTOf:
         case asBC_fTOu:
+            excludeRange(asBC_SWORDARG0(ip), 1);
+            break;
         case asBC_dTOi64:
         case asBC_dTOu64:
         case asBC_i64TOd:

@@ -179,7 +179,6 @@ std::optional<CompiledArtifact> CompileTargetFunction(asmjit::JitRuntime& runtim
     Load64(cc, regs, bc::kRegStackFramePointer, fp);
 
     A64LocalCache localCache(cc, fp, req.analysis.locals);
-    localCache.LoadAllFromFrame();
 
     A64EmitContext ctx{
         .cc        = cc,

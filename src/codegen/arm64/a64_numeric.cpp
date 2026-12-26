@@ -410,8 +410,8 @@ EmitStatus EmitNumeric(A64EmitContext& ctx,
             lc.Load32(asBC_SWORDARG1(ip), aBits);
             lc.Load32(asBC_SWORDARG2(ip), bBits);
             InvokeNode* inv = nullptr;
-            if (ctx.SafeInvokePtr(Out(inv), reinterpret_cast<const void*>(&ModFloatBits),
-                                  FuncSignature::build<asDWORD, asDWORD, asDWORD>()) != Error::kOk) {
+            if (ctx.InvokePtrNoFlush(Out(inv), reinterpret_cast<const void*>(&ModFloatBits),
+                                     FuncSignature::build<asDWORD, asDWORD, asDWORD>()) != Error::kOk) {
                 return EmitStatus::Error;
             }
             inv->set_arg(0, aBits);

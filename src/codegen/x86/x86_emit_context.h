@@ -120,6 +120,14 @@ struct X86EmitContext {
         return err;
     }
 
+    // Invoke a helper that cannot observe or mutate non-address-taken cached local slots.
+    template <typename Target, typename Signature>
+    asmjit::Error InvokeNoFlush(asmjit::Out<asmjit::InvokeNode*> out,
+                                Target&& target,
+                                Signature&& sig) {
+        return cc.invoke(out, std::forward<Target>(target), std::forward<Signature>(sig));
+    }
+
     bool EmitHelperCall(const bc::Instruction& inst, const asDWORD* ip);
     bool EmitInternalException(size_t index, const asDWORD* ip, const char* message);
 };

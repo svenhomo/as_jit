@@ -93,6 +93,15 @@ struct A64EmitContext {
     }
 
     template <typename Signature>
+    asmjit::Error InvokePtrNoFlush(asmjit::Out<asmjit::InvokeNode*> out,
+                                   const void* fnPtr,
+                                   Signature&& sig) {
+        asmjit::a64::Gp targetReg = cc.new_gp64("callFn");
+        MovImmPtr(cc, targetReg, fnPtr);
+        return cc.invoke(out, targetReg, std::forward<Signature>(sig));
+    }
+
+    template <typename Signature>
     asmjit::Error SafeInvokeReg(asmjit::Out<asmjit::InvokeNode*> out,
                                 const asmjit::a64::Gp& targetReg,
                                 Signature&& sig) {

@@ -28,6 +28,37 @@ A64LocalCache::A64LocalCache(asmjit::a64::Compiler& cc,
     }
 }
 
+void A64LocalCache::LoadEntryFromFrame() {
+    if (!plan_.enabled) return;
+    for (size_t i = 0; i < plan_.gpSlots.size(); ++i) {
+        const auto& s = plan_.gpSlots[i];
+        if (s.offset > 0) {
+            cc_.mov(gpRegs_[i], 0);
+            continue;
+        }
+        const int64_t disp = -static_cast<int64_t>(s.offset) * 4;
+        if (s.kind == analysis::SlotKind::Int64 || s.kind == analysis::SlotKind::Pointer) {
+            a64be::Load64(cc_, fp_, disp, gpRegs_[i]);
+        } else {
+            a64be::Load32(cc_, fp_, disp, gpRegs_[i]);
+        }
+    }
+    for (size_t i = 0; i < plan_.fpSlots.size(); ++i) {
+        const auto& s = plan_.fpSlots[i];
+        if (s.offset > 0) {
+            if (s.kind == analysis::SlotKind::Float64) cc_.fmov(fpRegs_[i].d(), asmjit::a64::xzr);
+            else                                       cc_.fmov(fpRegs_[i].s(), asmjit::a64::wzr);
+            continue;
+        }
+        const int64_t disp = -static_cast<int64_t>(s.offset) * 4;
+        if (s.kind == analysis::SlotKind::Float64) {
+            a64be::LoadDouble(cc_, fp_, disp, fpRegs_[i]);
+        } else {
+            a64be::LoadFloat(cc_, fp_, disp, fpRegs_[i]);
+        }
+    }
+}
+
 void A64LocalCache::LoadAllFromFrame() {
     if (!plan_.enabled) return;
     for (size_t i = 0; i < plan_.gpSlots.size(); ++i) {

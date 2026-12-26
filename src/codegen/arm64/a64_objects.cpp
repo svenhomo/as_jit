@@ -34,8 +34,8 @@ EmitStatus EmitObjects(A64EmitContext& ctx,
             InvokeNode* inv = nullptr;
             if (span == 4) {
                 const auto helper = isFunc ? &bc::helpers::MoveScriptFunction : &bc::helpers::MoveScriptObject;
-                if (ctx.SafeInvokePtr(Out(inv), reinterpret_cast<const void*>(helper),
-                                      FuncSignature::build<void, void**, void**>()) != Error::kOk) {
+                if (ctx.InvokePtrNoFlush(Out(inv), reinterpret_cast<const void*>(helper),
+                                         FuncSignature::build<void, void**, void**>()) != Error::kOk) {
                     return EmitStatus::Error;
                 }
                 inv->set_arg(0, dstSlot);
@@ -44,8 +44,8 @@ EmitStatus EmitObjects(A64EmitContext& ctx,
                 a64::Gp srcObj = cc.new_gp64("refSrcObj");
                 cc.ldr(srcObj, a64::ptr(srcSlot));
                 const auto helper = isFunc ? &bc::helpers::RefCopyScriptFunction : &bc::helpers::RefCopyScriptObject;
-                if (ctx.SafeInvokePtr(Out(inv), reinterpret_cast<const void*>(helper),
-                                      FuncSignature::build<void, void**, void*>()) != Error::kOk) {
+                if (ctx.InvokePtrNoFlush(Out(inv), reinterpret_cast<const void*>(helper),
+                                         FuncSignature::build<void, void**, void*>()) != Error::kOk) {
                     return EmitStatus::Error;
                 }
                 inv->set_arg(0, dstSlot);
@@ -105,8 +105,8 @@ EmitStatus EmitObjects(A64EmitContext& ctx,
         ctx.StoreProgramPointer(ip);
         InvokeNode* inv = nullptr;
         const auto relFn = isFunc ? &bc::helpers::ReleaseScriptFunction : &bc::helpers::ReleaseScriptObject;
-        if (ctx.SafeInvokePtr(Out(inv), reinterpret_cast<const void*>(relFn),
-                              FuncSignature::build<void, void*>()) != Error::kOk) {
+        if (ctx.InvokePtrNoFlush(Out(inv), reinterpret_cast<const void*>(relFn),
+                                 FuncSignature::build<void, void*>()) != Error::kOk) {
             return EmitStatus::Error;
         }
         inv->set_arg(0, obj);
@@ -183,8 +183,8 @@ EmitStatus EmitObjects(A64EmitContext& ctx,
 
         InvokeNode* inv = nullptr;
         const auto fn = isFunc ? &bc::helpers::RefCopyScriptFunction : &bc::helpers::RefCopyScriptObject;
-        if (ctx.SafeInvokePtr(Out(inv), reinterpret_cast<const void*>(fn),
-                              FuncSignature::build<void, void**, void*>()) != Error::kOk) {
+        if (ctx.InvokePtrNoFlush(Out(inv), reinterpret_cast<const void*>(fn),
+                                 FuncSignature::build<void, void**, void*>()) != Error::kOk) {
             return EmitStatus::Error;
         }
         inv->set_arg(0, dst);
@@ -209,8 +209,8 @@ EmitStatus EmitObjects(A64EmitContext& ctx,
         cc.cbz(obj, done);
 
         InvokeNode* inv = nullptr;
-        if (ctx.SafeInvokePtr(Out(inv), reinterpret_cast<const void*>(&bc::helpers::TryScriptObjectCast),
-                              FuncSignature::build<bool, void*, asCObjectType*>()) != Error::kOk) {
+        if (ctx.InvokePtrNoFlush(Out(inv), reinterpret_cast<const void*>(&bc::helpers::TryScriptObjectCast),
+                                 FuncSignature::build<bool, void*, asCObjectType*>()) != Error::kOk) {
             return EmitStatus::Error;
         }
         a64::Gp ok = cc.new_gp32("castOk");
@@ -281,8 +281,8 @@ EmitStatus EmitObjects(A64EmitContext& ctx,
         cc.cbz(dst, fail);
         cc.cbz(src, fail);
         InvokeNode* inv = nullptr;
-        if (ctx.SafeInvokePtr(Out(inv), reinterpret_cast<const void*>(&bc::helpers::CopyBytesHelper),
-                              FuncSignature::build<void*, void*, const void*, asUINT>()) != Error::kOk) {
+        if (ctx.InvokePtrNoFlush(Out(inv), reinterpret_cast<const void*>(&bc::helpers::CopyBytesHelper),
+                                 FuncSignature::build<void*, void*, const void*, asUINT>()) != Error::kOk) {
             return EmitStatus::Error;
         }
         inv->set_arg(0, dst);

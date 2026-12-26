@@ -15,13 +15,19 @@ void EmitEntryDispatch(X86EmitContext& ctx) {
         return;
     }
 
+    Label nonEntry1 = cc.new_label();
     cc.cmp(ctx.jitArg, 1);
-    cc.je(ctx.labels[entries.front()]);
+    cc.jne(nonEntry1);
+    ctx.locals.LoadEntryFromFrame();
+    cc.jmp(ctx.labels[entries.front()]);
 
+    cc.bind(nonEntry1);
     if (entries.size() == 1) {
         cc.jmp(ctx.exitLabel);
         return;
     }
+
+    ctx.locals.LoadAllFromFrame();
 
     auto emitBinarySearch = [&](auto&& self, size_t first, size_t last) -> void {
         const size_t mid = first + (last - first) / 2;

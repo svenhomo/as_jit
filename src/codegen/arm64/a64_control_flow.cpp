@@ -15,13 +15,19 @@ void EmitEntryDispatch(A64EmitContext& ctx) {
         return;
     }
 
+    Label nonEntry1 = cc.new_label();
     CmpImm64(cc, ctx.jitArg, 1);
-    cc.b_eq(ctx.labels[entries.front()]);
+    cc.b_ne(nonEntry1);
+    ctx.locals.LoadEntryFromFrame();
+    cc.b(ctx.labels[entries.front()]);
 
+    cc.bind(nonEntry1);
     if (entries.size() == 1) {
         cc.b(ctx.exitLabel);
         return;
     }
+
+    ctx.locals.LoadAllFromFrame();
 
     auto emitBinarySearch = [&](auto&& self, size_t first, size_t last) -> void {
         const size_t mid = first + (last - first) / 2;

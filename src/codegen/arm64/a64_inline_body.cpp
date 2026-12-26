@@ -99,8 +99,8 @@ bool EmitSimpleFactory(A64EmitContext& ctx,
     ctx.StoreProgramPointer(ip);
 
     InvokeNode* inv = nullptr;
-    if (ctx.SafeInvokePtr(Out(inv), reinterpret_cast<const void*>(&bc::helpers::CreateScriptObject),
-                          FuncSignature::build<void*, asSVMRegisters*, asCObjectType*>()) != Error::kOk) {
+    if (ctx.InvokePtrNoFlush(Out(inv), reinterpret_cast<const void*>(&bc::helpers::CreateScriptObject),
+                             FuncSignature::build<void*, asSVMRegisters*, asCObjectType*>()) != Error::kOk) {
         return false;
     }
     inv->set_arg(0, ctx.regs);

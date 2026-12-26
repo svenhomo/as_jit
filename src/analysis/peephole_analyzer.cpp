@@ -23,7 +23,7 @@ bool IsValueRegisterDeadFrom(const bc::DecodedFunction& decoded, size_t start) {
             cur = static_cast<size_t>(target);
             continue;
         }
-        if (!bc::PreservesValueRegister(op)) return false;
+        if (!bc::TransparentForVrDead(op)) return false;
         ++cur;
     }
     return false;
@@ -165,7 +165,7 @@ void AnalyzeVrForwards(const bc::DecodedFunction& decoded, const CfgInfo& cfg, P
                 break;
             }
             if (bc::WritesValueRegister(op) || bc::ReadsValueRegister(op)) break;
-            if (!bc::PreservesValueRegister(op)) break;
+            if (bc::IsCallBoundary(op) || !bc::PreservesValueRegister(op)) break;
             ++j;
         }
     }

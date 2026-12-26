@@ -145,7 +145,7 @@ analysis::ArchBudget QueryTargetBudget(const JitConfig& config,
         b.maxFpCached = 8;
     } else {
         b.maxGpCached = 6;
-        b.maxFpCached = 0;
+        b.maxFpCached = b.enableSimd ? 4 : 0;
     }
 
     b.maxSimdFloatW  = b.enableAvx2 ? 8u : 4u;
@@ -193,7 +193,6 @@ std::optional<CompiledArtifact> CompileTargetFunction(asmjit::JitRuntime& runtim
     }
 
     X86LocalCache localCache(cc, fp, req.analysis.locals, req.budget.enableAvx2);
-    localCache.LoadAllFromFrame();
 
     X86EmitContext ctx{
         .cc        = cc,

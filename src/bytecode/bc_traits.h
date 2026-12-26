@@ -277,6 +277,65 @@ namespace asjit::bc {
     case asBC_DECf:
     case asBC_INCd:
     case asBC_DECd:
+    case asBC_DIVi:
+    case asBC_MODi:
+    case asBC_DIVu:
+    case asBC_MODu:
+    case asBC_DIVf:
+    case asBC_MODf:
+    case asBC_DIVd:
+    case asBC_MODd:
+    case asBC_DIVi64:
+    case asBC_MODi64:
+    case asBC_DIVu64:
+    case asBC_MODu64:
+    case asBC_fTOi64:
+    case asBC_fTOu64:
+    case asBC_dTOi64:
+    case asBC_dTOu64:
+    case asBC_i64TOf:
+    case asBC_u64TOf:
+    case asBC_i64TOd:
+    case asBC_u64TOd:
+    case asBC_POWi:
+    case asBC_POWu:
+    case asBC_POWf:
+    case asBC_POWd:
+    case asBC_POWdi:
+    case asBC_POWi64:
+    case asBC_POWu64:
+    case asBC_ADDSi:
+    case asBC_RDSPtr:
+    case asBC_CHKREF:
+    case asBC_ChkRefS:
+    case asBC_ChkNullV:
+    case asBC_ChkNullS:
+    case asBC_VAR:
+    case asBC_GETOBJ:
+    case asBC_GETOBJREF:
+    case asBC_GETREF:
+    case asBC_COPY:
+    case asBC_AllocMem:
+    case asBC_SetListSize:
+    case asBC_SetListType:
+    case asBC_PshListElmnt:
+        return true;
+    default:
+        return false;
+    }
+}
+
+// Instructions that never read valueRegister and can be walked across when proving
+// valueRegister is dead before its next overwrite (for CMP+Jcc fusion & vr dead-after).
+[[nodiscard]] constexpr bool TransparentForVrDead(asEBCInstr op) noexcept {
+    if (PreservesValueRegister(op)) return true;
+    switch (op) {
+    case asBC_SUSPEND:
+    case asBC_FREE:
+    case asBC_REFCPY:
+    case asBC_RefCpyV:
+    case asBC_ALLOC:
+    case asBC_Cast:
         return true;
     default:
         return false;
