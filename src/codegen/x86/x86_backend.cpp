@@ -252,7 +252,7 @@ std::optional<CompiledArtifact> CompileTargetFunction(asmjit::JitRuntime& runtim
             status = ctx.EmitHelperCall(inst, ip) ? EmitStatus::Success : EmitStatus::Error;
         }
         if (status == EmitStatus::Error) {
-            if (logger) { std::fclose(logger->_file); }
+            if (logger) { std::fclose(logger->file()); }
             return std::nullopt;
         }
 
