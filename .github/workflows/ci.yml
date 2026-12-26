@@ -1,0 +1,137 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux ${{ matrix.arch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            build_dir: build-linux-x64
+            packages: ninja-build
+            cmake_args: >-
+              -G Ninja
+              -DCMAKE_BUILD_TYPE=Release
+              -DASJIT_BUILD_SHARED=ON
+            run_tests: true
+
+          - arch: x86
+            build_dir: build-linux-x86
+            packages: ninja-build g++-multilib gcc-multilib
+            cmake_args: >-
+              -G Ninja
+              -DCMAKE_BUILD_TYPE=Release
+              -DASJIT_BUILD_SHARED=ON
+              -DASJIT_FORCE_32BIT=ON
+            run_tests: true
+
+          - arch: arm64
+            build_dir: build-linux-arm64
+            packages: ninja-build g++-aarch64-linux-gnu qemu-user
+            cmake_args: >-
+              -G Ninja
+              -DCMAKE_BUILD_TYPE=Release
+              -DASJIT_BUILD_SHARED=ON
+              -DCMAKE_SYSTEM_NAME=Linux
+              -DCMAKE_SYSTEM_PROCESSOR=aarch64
+              -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc
+              -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++
+              "-DCMAKE_CROSSCOMPILING_EMULATOR=qemu-aarch64;-L;/usr/aarch64-linux-gnu"
+            run_tests: true
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install toolchain packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ${{ matrix.packages }}
+
+      - name: Configure
+        run: cmake -S . -B ${{ matrix.build_dir }} ${{ matrix.cmake_args }}
+
+      - name: Build
+        run: cmake --build ${{ matrix.build_dir }} --parallel
+
+      - name: Run CTest
+        if: ${{ matrix.run_tests }}
+        run: ctest --test-dir ${{ matrix.build_dir }} --output-on-failure
+
+  windows:
+    name: Windows ${{ matrix.arch }}
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            build_dir: build-win-x64
+            platform: x64
+            extra_cmake_args: ""
+            run_tests: true
+
+          - arch: x86
+            build_dir: build-win-x86
+            platform: Win32
+            extra_cmake_args: ""
+            run_tests: true
+
+          - arch: arm64
+            build_dir: build-win-arm64
+            platform: ARM64
+            extra_cmake_args: ""
+            run_tests: false
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Check MSVC ARM64 toolset availability
+        if: ${{ matrix.arch == 'arm64' }}
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -property installationPath
+          Write-Host "VS Path: $vsPath"
+          $arm64Asm = Get-ChildItem -Path "$vsPath\VC\Tools\MSVC" -Recurse -Filter "armasm64.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $arm64Asm) {
+            Write-Host "Installing MSVC ARM64 build tools..."
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            Start-Process -FilePath $installer -ArgumentList `
+              "modify", "--installPath", "`"$vsPath`"", `
+              "--add", "Microsoft.VisualStudio.Component.VC.Tools.ARM64", `
+              "--quiet", "--norestart", "--nocache" -Wait
+          } else {
+            Write-Host "Found armasm64: $($arm64Asm.FullName)"
+          }
+
+      - name: Configure
+        shell: pwsh
+        run: cmake -S . -B ${{ matrix.build_dir }} -A ${{ matrix.platform }} -DASJIT_BUILD_SHARED=ON ${{ matrix.extra_cmake_args }}
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build ${{ matrix.build_dir }} --config Release --parallel
+
+      - name: Run CTest
+        if: ${{ matrix.run_tests }}
+        shell: pwsh
+        run: ctest --test-dir ${{ matrix.build_dir }} -C Release --output-on-failure
