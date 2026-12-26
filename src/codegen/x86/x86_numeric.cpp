@@ -93,6 +93,56 @@ bool EmitFusedBranchAfterCmp(X86EmitContext& ctx, size_t cmpIndex, bool isUnsign
     return true;
 }
 
+// Assumes ucomiss/ucomisd(right, left) (swapped operands!) was just emitted.
+// AS semantics: equal -> 0, left < right -> -1, left > right or NaN -> +1.
+bool EmitFusedBranchAfterFloatCmp(X86EmitContext& ctx, size_t cmpIndex) {
+    using namespace asmjit;
+    auto& cc = ctx.cc;
+    const auto& fusion = ctx.fa.peephole.cmpFusions[cmpIndex];
+    const size_t branchIndex = cmpIndex + fusion.branchDelta;
+    asEBCInstr branchOp = ctx.fa.decoded.instructions[branchIndex].op;
+
+    if (fusion.invert) {
+        switch (branchOp) {
+        case asBC_JZ:     branchOp = asBC_JNZ; break;
+        case asBC_JNZ:    branchOp = asBC_JZ; break;
+        case asBC_JLowZ:  branchOp = asBC_JLowNZ; break;
+        case asBC_JLowNZ: branchOp = asBC_JLowZ; break;
+        default: break;
+        }
+    }
+
+    const int32_t targetIdx = ctx.fa.decoded.BranchTargetIndex(branchIndex);
+    if (targetIdx < 0) return false;
+    const Label& dst = ctx.labels[static_cast<size_t>(targetIdx)];
+
+    switch (branchOp) {
+    case asBC_JZ:
+    case asBC_JLowZ: {
+        Label notEq = cc.new_label();
+        cc.jp(notEq);
+        cc.je(dst);
+        cc.bind(notEq);
+        break;
+    }
+    case asBC_JNZ:
+    case asBC_JLowNZ:
+        cc.jp(dst);
+        cc.jne(dst);
+        break;
+    case asBC_JS:  cc.ja(dst); break;  // ordered left < right  (right > left)
+    case asBC_JNS: cc.jbe(dst); break; // left >= right or NaN
+    case asBC_JP:  cc.jb(dst); break;  // left > right or NaN
+    case asBC_JNP: cc.jae(dst); break; // ordered left <= right
+    default:       return false;
+    }
+
+    if (fusion.fallValue != 2) {
+        cc.mov(x86::dword_ptr(ctx.regs, bc::kRegValueRegister), Imm(fusion.fallValue));
+    }
+    return true;
+}
+
 } // namespace
 
 EmitStatus EmitNumeric(X86EmitContext& ctx,
@@ -997,13 +1047,23 @@ EmitStatus EmitNumeric(X86EmitContext& ctx,
     case asBC_CMPf:
     case asBC_CMPd:
     case asBC_CMPIf: {
+        const bool isFused = ctx.fa.peephole.cmpFusions[index].branchDelta != 0;
+        x86::Gp gt, lt;
+        if (!isFused) {
+            gt = cc.new_gp32("fgt");
+            lt = cc.new_gp32("flt");
+            cc.xor_(gt, gt);
+            cc.xor_(lt, lt);
+        }
+
+        // Emit swapped ucomi(right, left) so AS NaN->+1 semantics map cleanly to single flags
         x86::Vec left  = (inst.op == asBC_CMPd) ? cc.new_xmm_sd("l") : cc.new_xmm_ss("l");
         x86::Vec right = (inst.op == asBC_CMPd) ? cc.new_xmm_sd("r") : cc.new_xmm_ss("r");
         if (inst.op == asBC_CMPd) {
             lc.LoadDouble(asBC_SWORDARG0(ip), left);
             lc.LoadDouble(asBC_SWORDARG1(ip), right);
-            if (ctx.UseAvx()) cc.vucomisd(left, right);
-            else              cc.ucomisd(left, right);
+            if (ctx.UseAvx()) cc.vucomisd(right, left);
+            else              cc.ucomisd(right, left);
         } else {
             lc.LoadFloat(asBC_SWORDARG0(ip), left);
             if (inst.op == asBC_CMPf) {
@@ -1013,26 +1073,19 @@ EmitStatus EmitNumeric(X86EmitContext& ctx,
                 if (ctx.UseAvx()) cc.vmovss(right, imm);
                 else              cc.movss(right, imm);
             }
-            if (ctx.UseAvx()) cc.vucomiss(left, right);
-            else              cc.ucomiss(left, right);
+            if (ctx.UseAvx()) cc.vucomiss(right, left);
+            else              cc.ucomiss(right, left);
         }
 
-        // AS semantics: equal -> 0, less -> -1, greater or NaN (unordered) -> 1
-        x86::Gp res = cc.new_gp32("fcmp");
-        Label less = cc.new_label(), equal = cc.new_label(), greater = cc.new_label(), store = cc.new_label();
-        cc.jp(greater);
-        cc.jb(less);
-        cc.je(equal);
-        cc.bind(greater);
-        cc.mov(res, 1);
-        cc.jmp(store);
-        cc.bind(less);
-        cc.mov(res, -1);
-        cc.jmp(store);
-        cc.bind(equal);
-        cc.xor_(res, res);
-        cc.bind(store);
-        cc.mov(x86::dword_ptr(ctx.regs, bc::kRegValueRegister), res);
+        if (isFused) {
+            return EmitFusedBranchAfterFloatCmp(ctx, index) ? EmitStatus::Success : EmitStatus::Error;
+        }
+
+        // Branchless AS semantics from ucomi(right, left): CF=1 (> or NaN) -> +1; CF=0&ZF=0 (<) -> -1; == -> 0
+        cc.setb(gt.r8());
+        cc.seta(lt.r8());
+        cc.sub(gt, lt);
+        cc.mov(x86::dword_ptr(ctx.regs, bc::kRegValueRegister), gt);
         return EmitStatus::Success;
     }
 

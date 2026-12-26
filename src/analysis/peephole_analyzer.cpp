@@ -38,6 +38,7 @@ bool StartsVrForward(asEBCInstr op) noexcept {
     case asBC_LoadRObjR:
     case asBC_PopRPtr:
     case asBC_Thiscall1:
+    case asBC_CALLSYS:
         return true;
     default:
         return false;
@@ -91,7 +92,8 @@ bool AnalyzeCmpBranchFusions(const bc::DecodedFunction& decoded, const CfgInfo& 
             op == asBC_CMPi || op == asBC_CMPIi ||
             op == asBC_CMPu || op == asBC_CMPIu ||
             op == asBC_CmpPtr ||
-            op == asBC_CMPi64 || op == asBC_CMPu64;
+            op == asBC_CMPi64 || op == asBC_CMPu64 ||
+            op == asBC_CMPf || op == asBC_CMPd || op == asBC_CMPIf;
         if (!isFusableCmp) continue;
 
         size_t branchIdx = i + 1;
@@ -160,6 +162,8 @@ void AnalyzeVrForwards(const bc::DecodedFunction& decoded, const CfgInfo& cfg, P
             if (cfg.needsLabel[j] || out.refCopySkip[j] || out.skipByCmpFusion[j]) break;
             const asEBCInstr op = decoded.instructions[j].op;
             if (bc::ReadsValueRegisterPointerOrLow(op)) {
+                // asBC_CALLSYS only forwards 32-bit scalar returns to CpyRtoV4
+                if (decoded.instructions[i].op == asBC_CALLSYS && op != asBC_CpyRtoV4) break;
                 out.vrForwardSpan[i] = static_cast<uint8_t>(j - i);
                 out.vrForwardConsume[j] = 1;
                 out.vrForwardDead[j] = IsValueRegisterDeadFrom(decoded, j + 1) ? 1 : 0;

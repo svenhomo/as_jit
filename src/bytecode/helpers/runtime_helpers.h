@@ -52,13 +52,39 @@ int RaiseAndCatchInternalException(asSVMRegisters* regs, const asDWORD* bc,
 int InvokeSystemFunctionSafe(asSVMRegisters* regs, int funcId);
 
 // Fast native C++ exception-safe scalar system call wrappers (resolved at compile time, zero runtime dispatch)
+enum class FastSysDispatch : uint8_t {
+    None = 0,
+    GenericFast, // int (*)(asSVMRegisters*, asCScriptFunction*)
+    I32_0_R32,   // asDWORD (*)(asSVMRegisters*, asCScriptFunction*)
+    I32_1_R32,   // asDWORD (*)(asSVMRegisters*, asCScriptFunction*, asDWORD)
+    I32_2_R32,   // asDWORD (*)(asSVMRegisters*, asCScriptFunction*, asDWORD, asDWORD)
+    I64_1_R64,   // asQWORD (*)(asSVMRegisters*, asCScriptFunction*, asQWORD)
+    I64_2_R64,   // asQWORD (*)(asSVMRegisters*, asCScriptFunction*, asQWORD, asQWORD)
+    F32_1_RF32,  // float   (*)(asSVMRegisters*, asCScriptFunction*, float)
+    F64_1_RF64,  // double  (*)(asSVMRegisters*, asCScriptFunction*, double)
+};
+
+struct FastSysPlan {
+    FastSysDispatch kind        = FastSysDispatch::None;
+    const void*     helper      = nullptr;
+    int             paramDwords = 0;
+};
+
 using FastSysHelperFn = int (*)(asSVMRegisters*, asCScriptFunction*);
+[[nodiscard]] FastSysPlan     ResolveFastSysCall(const asCScriptFunction* function) noexcept;
 [[nodiscard]] FastSysHelperFn GetFastSysHelper(const asCScriptFunction* function) noexcept;
 [[nodiscard]] bool            CanUseFastScalarSysCall(const asCScriptFunction* function) noexcept;
-int FastSysCallI32(asSVMRegisters* regs, asCScriptFunction* function);
-int FastSysCallI64(asSVMRegisters* regs, asCScriptFunction* function);
-int FastSysCallF32(asSVMRegisters* regs, asCScriptFunction* function);
-int FastSysCallF64(asSVMRegisters* regs, asCScriptFunction* function);
+int     FastSysCallI32(asSVMRegisters* regs, asCScriptFunction* function);
+int     FastSysCallI64(asSVMRegisters* regs, asCScriptFunction* function);
+int     FastSysCallF32(asSVMRegisters* regs, asCScriptFunction* function);
+int     FastSysCallF64(asSVMRegisters* regs, asCScriptFunction* function);
+asDWORD FastSysI32_0_R32(asSVMRegisters* regs, asCScriptFunction* function);
+asDWORD FastSysI32_1_R32(asSVMRegisters* regs, asCScriptFunction* function, asDWORD a0);
+asDWORD FastSysI32_2_R32(asSVMRegisters* regs, asCScriptFunction* function, asDWORD a0, asDWORD a1);
+asQWORD FastSysI64_1_R64(asSVMRegisters* regs, asCScriptFunction* function, asQWORD a0);
+asQWORD FastSysI64_2_R64(asSVMRegisters* regs, asCScriptFunction* function, asQWORD a0, asQWORD a1);
+float   FastSysF32_1_RF32(asSVMRegisters* regs, asCScriptFunction* function, float a0);
+double  FastSysF64_1_RF64(asSVMRegisters* regs, asCScriptFunction* function, double a0);
 
 // Fast native C++ exception-safe THISCALL1 helpers (array<T>::opIndex and 1-int-arg methods returning ptr/ref)
 using FastThisCall1Fn = void* (*)(asSVMRegisters*, asCScriptFunction*, void*, int);

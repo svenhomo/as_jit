@@ -424,18 +424,18 @@ void AnalyzeLocalSlots(asCScriptFunction* fn,
             record(asBC_SWORDARG2(ip), RawKind::Int32, false, weight);
             break;
 
-        // Cross-domain conversions (in-place conversions conflict their slot kind)
+        // Cross-domain in-place conversions: LocalCache supports cross-domain movd/movq/fmov seamlessly
         case asBC_iTOf:
         case asBC_fTOi:
         case asBC_uTOf:
         case asBC_fTOu:
-            excludeRange(asBC_SWORDARG0(ip), 1);
+            record(asBC_SWORDARG0(ip), RawKind::Raw32, false, weight);
             break;
         case asBC_dTOi64:
         case asBC_dTOu64:
         case asBC_i64TOd:
         case asBC_u64TOd:
-            excludeRange(asBC_SWORDARG0(ip), 2);
+            record(asBC_SWORDARG0(ip), RawKind::Raw64, true, weight);
             break;
         case asBC_dTOi:
         case asBC_dTOu:

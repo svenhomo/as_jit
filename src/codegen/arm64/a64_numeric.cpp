@@ -65,6 +65,48 @@ bool EmitFusedBranchAfterCmp(A64EmitContext& ctx, size_t cmpIndex, bool isUnsign
     return true;
 }
 
+bool EmitFusedBranchAfterFloatCmp(A64EmitContext& ctx, size_t cmpIndex) {
+    using namespace asmjit;
+    auto& cc = ctx.cc;
+    const auto& fusion = ctx.fa.peephole.cmpFusions[cmpIndex];
+    const size_t branchIndex = cmpIndex + fusion.branchDelta;
+    asEBCInstr branchOp = ctx.fa.decoded.instructions[branchIndex].op;
+
+    if (fusion.invert) {
+        switch (branchOp) {
+        case asBC_JZ:     branchOp = asBC_JNZ; break;
+        case asBC_JNZ:    branchOp = asBC_JZ; break;
+        case asBC_JLowZ:  branchOp = asBC_JLowNZ; break;
+        case asBC_JLowNZ: branchOp = asBC_JLowZ; break;
+        default: break;
+        }
+    }
+
+    const int32_t targetIdx = ctx.fa.decoded.BranchTargetIndex(branchIndex);
+    if (targetIdx < 0) return false;
+    const Label& dst = ctx.labels[static_cast<size_t>(targetIdx)];
+
+    // AArch64 fcmp(left, right) maps all 6 AS branches (with NaN -> +1) to 1 instruction each!
+    switch (branchOp) {
+    case asBC_JZ:
+    case asBC_JLowZ:  cc.b_eq(dst); break;
+    case asBC_JNZ:
+    case asBC_JLowNZ: cc.b_ne(dst); break;
+    case asBC_JS:     cc.b_mi(dst); break; // ordered <
+    case asBC_JNS:    cc.b_pl(dst); break; // >= or NaN
+    case asBC_JP:     cc.b_hi(dst); break; // > or NaN
+    case asBC_JNP:    cc.b_ls(dst); break; // ordered <=
+    default:          return false;
+    }
+
+    if (fusion.fallValue != 2) {
+        a64::Gp fv = cc.new_gp32("fv");
+        cc.mov(fv, Imm(fusion.fallValue));
+        Store32(cc, ctx.regs, bc::kRegValueRegister, fv);
+    }
+    return true;
+}
+
 void EmitThreeWayFromFlags(A64EmitContext& ctx, bool isUnsigned) {
     using namespace asmjit;
     auto& cc = ctx.cc;
@@ -718,6 +760,10 @@ EmitStatus EmitNumeric(A64EmitContext& ctx,
                 cc.ldr(right, cc.new_uint32_const(ConstPoolScope::kLocal, asBC_DWORDARG(ip)));
             }
             cc.fcmp(left, right);
+        }
+
+        if (ctx.fa.peephole.cmpFusions[index].branchDelta != 0) {
+            return EmitFusedBranchAfterFloatCmp(ctx, index) ? EmitStatus::Success : EmitStatus::Error;
         }
 
         // Branchless AS semantics: == -> 0, < (N=1) -> -1, > or NaN -> +1

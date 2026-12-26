@@ -355,6 +355,58 @@ FastSysKind ClassifyFastSysCall(const asCScriptFunction* function) noexcept {
     return FastSysKind::None;
 }
 
+FastSysPlan ResolveFastSysCall(const asCScriptFunction* function) noexcept {
+    const FastSysKind kind = ClassifyFastSysCall(function);
+    if (kind == FastSysKind::None) return FastSysPlan{};
+
+    const asSSystemFunctionInterface* sys = function->sysFuncIntf;
+    const int paramDw = sys->paramSize;
+    const bool isPrimRet = !function->returnType.IsObject() && !function->returnType.IsFuncdef();
+    constexpr bool k64 = (sizeof(void*) == 8);
+
+    switch (kind) {
+    case FastSysKind::Int32Args:
+        if (isPrimRet && sys->hostReturnSize == 1) {
+            if (paramDw == 0) return {FastSysDispatch::I32_0_R32, reinterpret_cast<const void*>(&FastSysI32_0_R32), 0};
+            if (paramDw == 1) return {FastSysDispatch::I32_1_R32, reinterpret_cast<const void*>(&FastSysI32_1_R32), 1};
+            if (paramDw == 2) return {FastSysDispatch::I32_2_R32, reinterpret_cast<const void*>(&FastSysI32_2_R32), 2};
+        }
+        return {FastSysDispatch::GenericFast, reinterpret_cast<const void*>(&FastSysCallI32), paramDw};
+    case FastSysKind::Int64Arg1:
+        if constexpr (k64) {
+            if (isPrimRet && sys->hostReturnSize == 2) {
+                return {FastSysDispatch::I64_1_R64, reinterpret_cast<const void*>(&FastSysI64_1_R64), 2};
+            }
+        }
+        return {FastSysDispatch::GenericFast, reinterpret_cast<const void*>(&FastSysCallI64), 2};
+    case FastSysKind::Int64Arg2:
+        if constexpr (k64) {
+            if (isPrimRet && sys->hostReturnSize == 2) {
+                return {FastSysDispatch::I64_2_R64, reinterpret_cast<const void*>(&FastSysI64_2_R64), 4};
+            }
+        }
+        return {FastSysDispatch::GenericFast, reinterpret_cast<const void*>(&FastSysCallI64), 4};
+    case FastSysKind::Float1ToFloat:
+        if constexpr (k64) {
+            return {FastSysDispatch::F32_1_RF32, reinterpret_cast<const void*>(&FastSysF32_1_RF32), 1};
+        } else {
+            return {FastSysDispatch::GenericFast, reinterpret_cast<const void*>(&FastSysCallF32), 1};
+        }
+    case FastSysKind::Float2ToFloat:
+        return {FastSysDispatch::GenericFast, reinterpret_cast<const void*>(&FastSysCallF32), 2};
+    case FastSysKind::Double1ToDouble:
+        if constexpr (k64) {
+            return {FastSysDispatch::F64_1_RF64, reinterpret_cast<const void*>(&FastSysF64_1_RF64), 2};
+        } else {
+            return {FastSysDispatch::GenericFast, reinterpret_cast<const void*>(&FastSysCallF64), 2};
+        }
+    case FastSysKind::Double2ToDouble:
+        return {FastSysDispatch::GenericFast, reinterpret_cast<const void*>(&FastSysCallF64), 4};
+    default:
+        return FastSysPlan{};
+    }
+}
+
 FastSysHelperFn GetFastSysHelper(const asCScriptFunction* function) noexcept {
     switch (ClassifyFastSysCall(function)) {
     case FastSysKind::Int32Args:      return &FastSysCallI32;
@@ -515,6 +567,104 @@ int FastSysCallF64(asSVMRegisters* regs, asCScriptFunction* function) {
     ctx->m_callingSystemFunction = nullptr;
     regs->valueRegister = std::bit_cast<asQWORD>(r);
     return paramDwords;
+}
+
+asDWORD FastSysI32_0_R32(asSVMRegisters* regs, asCScriptFunction* function) {
+    auto* ctx = Ctx(regs);
+    const asPWORD addr = FuncPtrToUInt(function->sysFuncIntf->func);
+    ctx->m_callingSystemFunction = function;
+    asDWORD r = 0;
+#ifdef AS_NO_EXCEPTIONS
+    r = reinterpret_cast<asDWORD (*)()>(addr)();
+#else
+    try { r = reinterpret_cast<asDWORD (*)()>(addr)(); } catch (...) { ctx->HandleAppException(); }
+#endif
+    ctx->m_callingSystemFunction = nullptr;
+    return r;
+}
+
+asDWORD FastSysI32_1_R32(asSVMRegisters* regs, asCScriptFunction* function, asDWORD a0) {
+    auto* ctx = Ctx(regs);
+    const asPWORD addr = FuncPtrToUInt(function->sysFuncIntf->func);
+    ctx->m_callingSystemFunction = function;
+    asDWORD r = 0;
+#ifdef AS_NO_EXCEPTIONS
+    r = reinterpret_cast<asDWORD (*)(asDWORD)>(addr)(a0);
+#else
+    try { r = reinterpret_cast<asDWORD (*)(asDWORD)>(addr)(a0); } catch (...) { ctx->HandleAppException(); }
+#endif
+    ctx->m_callingSystemFunction = nullptr;
+    return r;
+}
+
+asDWORD FastSysI32_2_R32(asSVMRegisters* regs, asCScriptFunction* function, asDWORD a0, asDWORD a1) {
+    auto* ctx = Ctx(regs);
+    const asPWORD addr = FuncPtrToUInt(function->sysFuncIntf->func);
+    ctx->m_callingSystemFunction = function;
+    asDWORD r = 0;
+#ifdef AS_NO_EXCEPTIONS
+    r = reinterpret_cast<asDWORD (*)(asDWORD, asDWORD)>(addr)(a0, a1);
+#else
+    try { r = reinterpret_cast<asDWORD (*)(asDWORD, asDWORD)>(addr)(a0, a1); } catch (...) { ctx->HandleAppException(); }
+#endif
+    ctx->m_callingSystemFunction = nullptr;
+    return r;
+}
+
+asQWORD FastSysI64_1_R64(asSVMRegisters* regs, asCScriptFunction* function, asQWORD a0) {
+    auto* ctx = Ctx(regs);
+    const asPWORD addr = FuncPtrToUInt(function->sysFuncIntf->func);
+    ctx->m_callingSystemFunction = function;
+    asQWORD r = 0;
+#ifdef AS_NO_EXCEPTIONS
+    r = reinterpret_cast<asQWORD (*)(asQWORD)>(addr)(a0);
+#else
+    try { r = reinterpret_cast<asQWORD (*)(asQWORD)>(addr)(a0); } catch (...) { ctx->HandleAppException(); }
+#endif
+    ctx->m_callingSystemFunction = nullptr;
+    return r;
+}
+
+asQWORD FastSysI64_2_R64(asSVMRegisters* regs, asCScriptFunction* function, asQWORD a0, asQWORD a1) {
+    auto* ctx = Ctx(regs);
+    const asPWORD addr = FuncPtrToUInt(function->sysFuncIntf->func);
+    ctx->m_callingSystemFunction = function;
+    asQWORD r = 0;
+#ifdef AS_NO_EXCEPTIONS
+    r = reinterpret_cast<asQWORD (*)(asQWORD, asQWORD)>(addr)(a0, a1);
+#else
+    try { r = reinterpret_cast<asQWORD (*)(asQWORD, asQWORD)>(addr)(a0, a1); } catch (...) { ctx->HandleAppException(); }
+#endif
+    ctx->m_callingSystemFunction = nullptr;
+    return r;
+}
+
+float FastSysF32_1_RF32(asSVMRegisters* regs, asCScriptFunction* function, float a0) {
+    auto* ctx = Ctx(regs);
+    const asPWORD addr = FuncPtrToUInt(function->sysFuncIntf->func);
+    ctx->m_callingSystemFunction = function;
+    float r = 0.0f;
+#ifdef AS_NO_EXCEPTIONS
+    r = reinterpret_cast<float (*)(float)>(addr)(a0);
+#else
+    try { r = reinterpret_cast<float (*)(float)>(addr)(a0); } catch (...) { ctx->HandleAppException(); }
+#endif
+    ctx->m_callingSystemFunction = nullptr;
+    return r;
+}
+
+double FastSysF64_1_RF64(asSVMRegisters* regs, asCScriptFunction* function, double a0) {
+    auto* ctx = Ctx(regs);
+    const asPWORD addr = FuncPtrToUInt(function->sysFuncIntf->func);
+    ctx->m_callingSystemFunction = function;
+    double r = 0.0;
+#ifdef AS_NO_EXCEPTIONS
+    r = reinterpret_cast<double (*)(double)>(addr)(a0);
+#else
+    try { r = reinterpret_cast<double (*)(double)>(addr)(a0); } catch (...) { ctx->HandleAppException(); }
+#endif
+    ctx->m_callingSystemFunction = nullptr;
+    return r;
 }
 
 FastThisCall1Fn GetFastThisCall1Helper(const asCScriptFunction* function) noexcept {
