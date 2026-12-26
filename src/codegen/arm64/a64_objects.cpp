@@ -62,7 +62,7 @@ bool EmitInlineReleaseScriptObject(A64EmitContext& ctx, const asmjit::a64::Gp& o
     cc.b(slow);
 
     cc.bind(slowClr);
-    cc.clrex();
+    cc.clrex(Imm(15));
     cc.bind(slow);
     ctx.StoreProgramPointer(ip);
     InvokeNode* inv = nullptr;

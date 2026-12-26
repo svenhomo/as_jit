@@ -65,12 +65,12 @@ All 5 platforms pass **6/6 CTest suites** (unit tests + 229 cross-mode AngelScri
 
 | Platform | Micro Geomean | Workload Geomean | `osr_single_call_1e7` | `pgo_monomorphic_intf` (Tiered vs Eager) | `cold_200` CodeGen |
 |---|---|---|---|---|---|
-| **Windows x64** (MSVC 19.51, SSE2) | **4.93x** | **2.19x** | **5.40x** | **5.84x** vs 1.67x | `0.00 KB` |
-| **Windows x64 AVX2** (MSVC 19.51) | **5.72x** (SIMD) | — | — | — | — |
-| **Windows x86** (MSVC 19.51, Win32) | **4.59x** | **1.87x** | **5.37x** | **2.99x** vs 1.11x | `0.00 KB` |
-| **Linux x64** (GCC 14.2, WSL2) | **4.73x** | **1.87x** | **3.59x** | **3.61x** vs 1.00x | `0.00 KB` |
-| **Linux x86** (GCC 14.2 `-m32`, WSL2) | **3.43x** | **1.71x** | **3.33x** | **3.72x** vs 1.45x | `0.00 KB` |
-| **Linux ARM64** (GCC 14.2, Cortex-A53 NEON) | **5.36x** | **2.10x** | **5.21x** | **3.97x** vs 1.37x | `0.00 KB` |
+| **Windows x64** (MSVC 19.51, SSE2) | **8.01x** | **3.46x** | **11.67x** | **12.00x** vs 2.55x | `0.00 KB` |
+| **Windows x64 AVX2** (MSVC 19.51) | **6.96x** / Eager **8.53x** (SIMD) | — | — | — | — |
+| **Windows x86** (MSVC 19.51, Win32) | **7.22x** | **2.45x** | **5.07x** | **6.24x** vs 1.11x | `0.00 KB` |
+| **Linux x64** (GCC 14.2, WSL2) | **6.88x** | **2.92x** | **8.76x** | **7.62x** vs 1.04x | `0.00 KB` |
+| **Linux x86** (GCC 14.2 `-m32`, WSL2) | **5.91x** | **2.67x** | **3.16x** | **9.06x** vs 1.55x | `0.00 KB` |
+| **Linux ARM64** (GCC 14.2, Cortex-A53 NEON) | **7.52x** | **2.92x** | **12.18x** | **7.69x** vs 1.41x | `0.00 KB` |
 
 ## Usage
 

@@ -144,7 +144,7 @@ analysis::ArchBudget QueryTargetBudget(const JitConfig& config,
         b.maxGpCached = 10;
         b.maxFpCached = 8;
     } else {
-        b.maxGpCached = 6;
+        b.maxGpCached = 3;
         b.maxFpCached = b.enableSimd ? 4 : 0;
     }
 
