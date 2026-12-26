@@ -222,7 +222,7 @@ EmitStatus EmitNumeric(A64EmitContext& ctx,
         const int32_t off = asBC_SWORDARG0(ip);
         if (const auto* r = lc.TryGp32(off)) {
             if (inst.op == asBC_NEGi)       cc.neg(*r, *r);
-            else if (inst.op == asBC_BNOT)  cc.mvn(*r, *r);
+            else if (inst.op == asBC_BNOT)  cc.orn(*r, a64::wzr, *r);
             else if (inst.op == asBC_IncVi) cc.add(*r, *r, 1);
             else                            cc.sub(*r, *r, 1);
             return EmitStatus::Success;
@@ -230,7 +230,7 @@ EmitStatus EmitNumeric(A64EmitContext& ctx,
         a64::Gp v = cc.new_gp32("v");
         lc.Load32(off, v);
         if (inst.op == asBC_NEGi)       cc.neg(v, v);
-        else if (inst.op == asBC_BNOT)  cc.mvn(v, v);
+        else if (inst.op == asBC_BNOT)  cc.orn(v, a64::wzr, v);
         else if (inst.op == asBC_IncVi) cc.add(v, v, 1);
         else                            cc.sub(v, v, 1);
         lc.Store32(off, v);
@@ -334,7 +334,7 @@ EmitStatus EmitNumeric(A64EmitContext& ctx,
         a64::Gp v = cc.new_gp64("v64");
         lc.Load64Gp(off, v);
         if (inst.op == asBC_NEGi64) cc.neg(v, v);
-        else                        cc.mvn(v, v);
+        else                        cc.orn(v, a64::xzr, v);
         lc.Store64Gp(off, v);
         return EmitStatus::Success;
     }

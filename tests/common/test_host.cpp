@@ -383,7 +383,7 @@ float Vec4fDot(Vec4f a, Vec4f b) {
 void Mat2dCtor(double a, double b, double c, double d, void* mem) {
     new (mem) Mat2d{a, b, c, d};
 }
-Mat2d Mat2dMul(Mat2d a, Mat2d b) {
+Mat2d Mat2dMul(const Mat2d& a, const Mat2d& b) {
     return Mat2d{
         a.m00 * b.m00 + a.m01 * b.m10,
         a.m00 * b.m01 + a.m01 * b.m11,
@@ -391,7 +391,7 @@ Mat2d Mat2dMul(Mat2d a, Mat2d b) {
         a.m10 * b.m01 + a.m11 * b.m11,
     };
 }
-double Mat2dDet(Mat2d m) {
+double Mat2dDet(const Mat2d& m) {
     return m.m00 * m.m11 - m.m01 * m.m10;
 }
 
@@ -593,8 +593,8 @@ bool RegisterStandardTestHost(asIScriptEngine* engine) {
     all &= ok(engine->RegisterObjectProperty("Mat2d", "double m11", asOFFSET(Mat2d, m11)));
     all &= ok(engine->RegisterObjectBehaviour("Mat2d", asBEHAVE_CONSTRUCT, "void f(double, double, double, double)",
                                               asFUNCTION(Mat2dCtor), asCALL_CDECL_OBJLAST));
-    all &= ok(engine->RegisterGlobalFunction("Mat2d mat2d_mul(Mat2d, Mat2d)", asFUNCTION(Mat2dMul), asCALL_CDECL));
-    all &= ok(engine->RegisterGlobalFunction("double mat2d_det(Mat2d)", asFUNCTION(Mat2dDet), asCALL_CDECL));
+    all &= ok(engine->RegisterGlobalFunction("Mat2d mat2d_mul(const Mat2d &in, const Mat2d &in)", asFUNCTION(Mat2dMul), asCALL_CDECL));
+    all &= ok(engine->RegisterGlobalFunction("double mat2d_det(const Mat2d &in)", asFUNCTION(Mat2dDet), asCALL_CDECL));
 
     // Non-POD TrackedBox
     all &= ok(engine->RegisterObjectType("TrackedBox", sizeof(TrackedBox),

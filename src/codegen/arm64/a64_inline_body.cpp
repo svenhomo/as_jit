@@ -699,7 +699,7 @@ bool EmitInlineScriptBody(A64EmitContext& ctx,
             const int32_t o = asBC_SWORDARG0(bip);
             loadSlot32(o, x);
             if (op == asBC_NEGi)       cc.neg(x, x);
-            else if (op == asBC_BNOT)  cc.mvn(x, x);
+            else if (op == asBC_BNOT)  cc.orn(x, a64::wzr, x);
             else if (op == asBC_IncVi) cc.add(x, x, 1);
             else                       cc.sub(x, x, 1);
             storeSlot32(o, x);
