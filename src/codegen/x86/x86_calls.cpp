@@ -184,7 +184,7 @@ EmitStatus EmitGuardedInlineCall(X86EmitContext& ctx,
     } else if (isIndirect) {
         x86::Gp actual = cc.new_gp_ptr("indFn");
         x86::Gp expected = cc.new_gp_ptr("expFn");
-        cc.mov(actual, ctx.PtrMem(ctx.fp, -asBC_SWORDARG0(ip) * 4));
+        cc.mov(actual, ctx.PtrMem(ctx.fp, -asBC_SWORDARG1(ip) * 4));
         ctx.MovImmPtr(expected, plan.target);
         cc.cmp(actual, expected);
         cc.jne(slow);
@@ -330,7 +330,7 @@ EmitStatus EmitCalls(X86EmitContext& ctx,
             hotspot::CallSiteProfile* prof = ctx.entry->FindCallSiteProfile(static_cast<uint32_t>(index));
             if (prof) {
                 x86::Gp fn = cc.new_gp_ptr("ptrFn");
-                cc.mov(fn, ctx.PtrMem(ctx.fp, -asBC_SWORDARG0(ip) * 4));
+                cc.mov(fn, ctx.PtrMem(ctx.fp, -asBC_SWORDARG1(ip) * 4));
                 InvokeNode* inv = nullptr;
                 if (ctx.SafeInvoke(Out(inv),
                                    Imm(reinterpret_cast<intptr_t>(&bc::helpers::CallFunctionPointerProfiled)),

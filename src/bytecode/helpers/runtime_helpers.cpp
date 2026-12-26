@@ -568,8 +568,8 @@ int BcCallIntf(asSVMRegisters* regs, const asDWORD* bc) {
 }
 
 int BcCallPtr(asSVMRegisters* regs, const asDWORD* bc) {
-    auto* func = reinterpret_cast<asCScriptFunction*>(LoadLocal<asPWORD>(regs, asBC_SWORDARG0(bc)));
-    return CallFunctionPointerProfiled(regs, func, bc, NextBc(bc, 1), nullptr);
+    auto* func = reinterpret_cast<asCScriptFunction*>(LoadLocal<asPWORD>(regs, asBC_SWORDARG1(bc)));
+    return CallFunctionPointerProfiled(regs, func, bc, NextBc(bc, 2), nullptr);
 }
 
 int BcThiscall1(asSVMRegisters* regs, const asDWORD* bc) {

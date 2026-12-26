@@ -157,8 +157,10 @@ void AnalyzeLocalSlots(asCScriptFunction* fn,
         case asBC_ChkNullV:
         case asBC_LoadRObjR:
         case asBC_PshVPtr:
-        case asBC_CallPtr:
             excludeRange(asBC_SWORDARG0(ip), ptrWide ? 2 : 1);
+            break;
+        case asBC_CallPtr:
+            excludeRange(asBC_SWORDARG1(ip), ptrWide ? 2 : 1);
             break;
 
         // 32-bit integer locals

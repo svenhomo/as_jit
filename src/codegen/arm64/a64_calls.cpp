@@ -178,7 +178,7 @@ EmitStatus EmitGuardedInlineCall(A64EmitContext& ctx,
     } else if (isIndirect) {
         a64::Gp actual = cc.new_gp64("indFn");
         a64::Gp expected = cc.new_gp64("expFn");
-        Load64(cc, ctx.fp, -static_cast<int64_t>(asBC_SWORDARG0(ip)) * 4, actual);
+        Load64(cc, ctx.fp, -static_cast<int64_t>(asBC_SWORDARG1(ip)) * 4, actual);
         MovImmPtr(cc, expected, plan.target);
         cc.cmp(actual, expected);
         cc.b_ne(slow);
@@ -323,7 +323,7 @@ EmitStatus EmitCalls(A64EmitContext& ctx,
             hotspot::CallSiteProfile* prof = ctx.entry->FindCallSiteProfile(static_cast<uint32_t>(index));
             if (prof) {
                 a64::Gp fn = cc.new_gp64("ptrFn");
-                Load64(cc, ctx.fp, -static_cast<int64_t>(asBC_SWORDARG0(ip)) * 4, fn);
+                Load64(cc, ctx.fp, -static_cast<int64_t>(asBC_SWORDARG1(ip)) * 4, fn);
                 InvokeNode* inv = nullptr;
                 if (ctx.SafeInvokePtr(Out(inv),
                                       reinterpret_cast<const void*>(&bc::helpers::CallFunctionPointerProfiled),
