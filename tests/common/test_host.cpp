@@ -391,6 +391,16 @@ Mat2d Mat2dMul(const Mat2d& a, const Mat2d& b) {
         a.m10 * b.m01 + a.m11 * b.m11,
     };
 }
+#if defined(_MSC_VER) && defined(_M_ARM64)
+// Upstream AngelScript as_callfunc_arm64.cpp assumes all hostReturnInMemory returns
+// on Windows ARM64 are non-aggregate (passing retPointer in x0 instead of HFA d0-d3 / x8).
+void Mat2dMulGeneric(asIScriptGeneric* gen) {
+    const auto* a = static_cast<const Mat2d*>(gen->GetArgAddress(0));
+    const auto* b = static_cast<const Mat2d*>(gen->GetArgAddress(1));
+    const Mat2d res = Mat2dMul(*a, *b);
+    gen->SetReturnObject(const_cast<Mat2d*>(&res));
+}
+#endif
 double Mat2dDet(const Mat2d& m) {
     return m.m00 * m.m11 - m.m01 * m.m10;
 }
@@ -593,7 +603,11 @@ bool RegisterStandardTestHost(asIScriptEngine* engine) {
     all &= ok(engine->RegisterObjectProperty("Mat2d", "double m11", asOFFSET(Mat2d, m11)));
     all &= ok(engine->RegisterObjectBehaviour("Mat2d", asBEHAVE_CONSTRUCT, "void f(double, double, double, double)",
                                               asFUNCTION(Mat2dCtor), asCALL_CDECL_OBJLAST));
+#if defined(_MSC_VER) && defined(_M_ARM64)
+    all &= ok(engine->RegisterGlobalFunction("Mat2d mat2d_mul(const Mat2d &in, const Mat2d &in)", asFUNCTION(Mat2dMulGeneric), asCALL_GENERIC));
+#else
     all &= ok(engine->RegisterGlobalFunction("Mat2d mat2d_mul(const Mat2d &in, const Mat2d &in)", asFUNCTION(Mat2dMul), asCALL_CDECL));
+#endif
     all &= ok(engine->RegisterGlobalFunction("double mat2d_det(const Mat2d &in)", asFUNCTION(Mat2dDet), asCALL_CDECL));
 
     // Non-POD TrackedBox
