@@ -90,6 +90,18 @@ if(_as_defs)
     set_target_properties(angelscript PROPERTIES COMPILE_DEFINITIONS "${_as_defs}")
 endif()
 
+# Work around upstream AngelScript as_callfunc_x64_gcc.cpp CFI bug under Clang + -O*:
+# X64_CallFunction emits `.cfi_def_cfa_register r15` when __OPTIMIZE__ is defined,
+# which corrupts CFA when -fno-omit-frame-pointer is active (e.g. Android NDK x86_64)
+# and breaks C++ exception unwinding across host calls. Mirror GCC's optimize(0) here.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND ASJIT_TARGET_ARCH STREQUAL "x64" AND UNIX)
+    set_source_files_properties(
+        "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/angelscript/sdk/angelscript/source/as_callfunc_x64_gcc.cpp"
+        TARGET_DIRECTORY angelscript
+        PROPERTIES COMPILE_OPTIONS "-O0"
+    )
+endif()
+
 # ---- Third-party: AsmJit (latest upstream submodule) ----
 set(ASMJIT_STATIC TRUE CACHE BOOL "" FORCE)
 set(ASMJIT_NO_NATVIS TRUE CACHE BOOL "" FORCE)
