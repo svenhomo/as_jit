@@ -12,6 +12,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # ---------------------------------------------------------------------------
+  # Linux (glibc): x64, x86, arm64 (QEMU user-mode)
+  # ---------------------------------------------------------------------------
   linux:
     name: Linux ${{ matrix.arch }}
     runs-on: ubuntu-latest
@@ -22,94 +25,131 @@ jobs:
           - arch: x64
             build_dir: build-linux-x64
             packages: ninja-build
-            cmake_args: >-
-              -G Ninja
-              -DCMAKE_BUILD_TYPE=Release
-              -DASJIT_BUILD_SHARED=ON
-            run_tests: true
+            cmake_args: ""
 
           - arch: x86
             build_dir: build-linux-x86
             packages: ninja-build g++-multilib gcc-multilib
-            cmake_args: >-
-              -G Ninja
-              -DCMAKE_BUILD_TYPE=Release
-              -DASJIT_BUILD_SHARED=ON
-              -DASJIT_FORCE_32BIT=ON
-            run_tests: true
+            cmake_args: -DASJIT_FORCE_32BIT=ON
 
           - arch: arm64
             build_dir: build-linux-arm64
             packages: ninja-build g++-aarch64-linux-gnu qemu-user
             cmake_args: >-
-              -G Ninja
-              -DCMAKE_BUILD_TYPE=Release
-              -DASJIT_BUILD_SHARED=ON
               -DCMAKE_SYSTEM_NAME=Linux
               -DCMAKE_SYSTEM_PROCESSOR=aarch64
               -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc
               -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++
               "-DCMAKE_CROSSCOMPILING_EMULATOR=qemu-aarch64;-L;/usr/aarch64-linux-gnu"
-            run_tests: true
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v6
         with:
           submodules: recursive
 
-      - name: Install toolchain packages
+      - name: Install toolchain
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ${{ matrix.packages }}
 
       - name: Configure
-        run: cmake -S . -B ${{ matrix.build_dir }} ${{ matrix.cmake_args }}
+        run: |
+          cmake -S . -B ${{ matrix.build_dir }} -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DASJIT_BUILD_SHARED=ON \
+            ${{ matrix.cmake_args }}
 
       - name: Build
         run: cmake --build ${{ matrix.build_dir }} --parallel
 
-      - name: Run CTest
-        if: ${{ matrix.run_tests }}
+      - name: Test
         run: ctest --test-dir ${{ matrix.build_dir }} --output-on-failure
 
+  # ---------------------------------------------------------------------------
+  # Linux-Bionic (Android NDK): x86_64 (KVM) & arm64-v8a (Apple Silicon HVF)
+  # ---------------------------------------------------------------------------
   linux-bionic:
     name: Linux-Bionic ${{ matrix.abi }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - abi: x86_64
+            os: ubuntu-latest
             build_dir: build-bionic-x64
+
           - abi: arm64-v8a
+            os: macos-latest
             build_dir: build-bionic-arm64
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v6
         with:
           submodules: recursive
 
       - name: Install Ninja
+        shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ninja-build
+          elif ! command -v ninja >/dev/null 2>&1; then
+            brew install ninja
+          fi
+
+      - name: Enable KVM (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
 
       - name: Configure
+        shell: bash
         run: |
-          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT}}}"
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}}"
+          if [ -z "$NDK_DIR" ] && [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/ndk" ]; then
+            NDK_DIR="$(ls -d "$ANDROID_HOME/ndk"/* | sort -V | tail -n 1)"
+          fi
+          echo "Using Android NDK: $NDK_DIR"
           test -n "$NDK_DIR"
+
+          chmod +x .github/scripts/adb-ctest-runner.sh
           cmake -S . -B ${{ matrix.build_dir }} -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$NDK_DIR/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=${{ matrix.abi }} \
             -DANDROID_PLATFORM=android-24 \
             -DCMAKE_BUILD_TYPE=Release \
-            -DASJIT_BUILD_SHARED=ON
+            -DASJIT_BUILD_SHARED=ON \
+            -DCMAKE_CROSSCOMPILING_EMULATOR="$PWD/.github/scripts/adb-ctest-runner.sh"
 
       - name: Build
         run: cmake --build ${{ matrix.build_dir }} --parallel
 
+      - name: Test on Android Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: ${{ matrix.abi }}
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          force-avd-creation: false
+          script: |
+            set -euo pipefail
+            export ASJIT_ADB_DIR=/data/local/tmp/asjit
+            export ASJIT_HOST_SCRIPTS_DIR="$PWD/tests/scripts"
+            adb shell "rm -rf '$ASJIT_ADB_DIR' && mkdir -p '$ASJIT_ADB_DIR'"
+            adb push "${{ matrix.build_dir }}/libasjit.so" "$ASJIT_ADB_DIR/libasjit.so"
+            adb push "$ASJIT_HOST_SCRIPTS_DIR" "$ASJIT_ADB_DIR/scripts"
+            ctest --test-dir ${{ matrix.build_dir }} --output-on-failure
+
+  # ---------------------------------------------------------------------------
+  # Windows (MSVC): x64, x86, arm64 (build-only)
+  # ---------------------------------------------------------------------------
   windows:
     name: Windows ${{ matrix.arch }}
     runs-on: windows-latest
@@ -120,34 +160,30 @@ jobs:
           - arch: x64
             build_dir: build-win-x64
             platform: x64
-            extra_cmake_args: ""
             run_tests: true
 
           - arch: x86
             build_dir: build-win-x86
             platform: Win32
-            extra_cmake_args: ""
             run_tests: true
 
           - arch: arm64
             build_dir: build-win-arm64
             platform: ARM64
-            extra_cmake_args: ""
             run_tests: false
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v6
         with:
           submodules: recursive
 
-      - name: Check MSVC ARM64 toolset availability
-        if: ${{ matrix.arch == 'arm64' }}
+      - name: Ensure MSVC ARM64 toolset
+        if: matrix.arch == 'arm64'
         shell: pwsh
         run: |
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vsPath = & $vswhere -latest -property installationPath
-          Write-Host "VS Path: $vsPath"
           $arm64Asm = Get-ChildItem -Path "$vsPath\VC\Tools\MSVC" -Recurse -Filter "armasm64.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $arm64Asm) {
             Write-Host "Installing MSVC ARM64 build tools..."
@@ -156,19 +192,17 @@ jobs:
               "modify", "--installPath", "`"$vsPath`"", `
               "--add", "Microsoft.VisualStudio.Component.VC.Tools.ARM64", `
               "--quiet", "--norestart", "--nocache" -Wait
-          } else {
-            Write-Host "Found armasm64: $($arm64Asm.FullName)"
           }
 
       - name: Configure
         shell: pwsh
-        run: cmake -S . -B ${{ matrix.build_dir }} -A ${{ matrix.platform }} -DASJIT_BUILD_SHARED=ON ${{ matrix.extra_cmake_args }}
+        run: cmake -S . -B ${{ matrix.build_dir }} -A ${{ matrix.platform }} -DASJIT_BUILD_SHARED=ON
 
       - name: Build
         shell: pwsh
         run: cmake --build ${{ matrix.build_dir }} --config Release --parallel
 
-      - name: Run CTest
-        if: ${{ matrix.run_tests }}
+      - name: Test
+        if: matrix.run_tests
         shell: pwsh
         run: ctest --test-dir ${{ matrix.build_dir }} -C Release --output-on-failure
