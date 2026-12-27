@@ -4,7 +4,7 @@ A modern C++20, multi-architecture (**x64**, **x86**, **ARM64**) tiered hotspot 
 
 ## Features
 
-- **Architectures**: x64 (Win64 / SysV AMD64), x86 (Win32 / Linux i386), ARM64 (AArch64 AAPCS64).
+- **Architectures & Platforms**: x64 (Windows / Linux glibc / Linux-Bionic), x86 (Windows / Linux i386), ARM64 (Windows ARM64 / Linux glibc / Linux-Bionic `arm64-v8a`).
 - **Upstream Native**: Targets unmodified latest AngelScript (`asIJITCompilerV2`) and latest AsmJit (`x86::Compiler` / `a64::Compiler`).
 - **3-Tier Hotspot JIT + OSR**:
   - **Tier 0**: Zero-codegen shared cold counter trampoline via `asBC_JitEntry`.
@@ -71,18 +71,22 @@ cmake --build build-bionic-arm64
 ./asjit_bench --suite hotspot --scripts-dir tests/benchmarks/scripts
 ```
 
-## Verified 6-Platform Benchmark Summary (`Tiered` vs Interpreter)
+## Verified 8-Platform CI Benchmark Summary (`Tiered` vs Interpreter)
 
-All 6 platforms build with **0 warnings** and pass **6/6 CTest suites** (488 cross-mode AngelScript consistency checks across 36 scripts, step suspend/resume, abort, interleaved coroutines, C++ host exceptions, dynamic `CALLBND` rebind, bytecode save/load, engine property matrix, and **199 / 199 = 100.0%** active AngelScript bytecode opcode coverage).
+All 8 platforms build with **0 warnings** and pass **6/6 native CTest suites** on GitHub Actions (488 cross-mode AngelScript consistency checks across 36 scripts, step suspend/resume, abort, interleaved coroutines, C++ host exceptions, dynamic `CALLBND` rebind, bytecode save/load, engine property matrix, and **199 / 199 = 100.0%** active AngelScript bytecode opcode coverage).
 
-| Platform | Micro (13)<br>Geomean / Total | Workload (6)<br>Geomean / Total | All 23 End-to-End<br>Geomean / Total | `osr_single_call` | `pgo_monomorphic_intf`<br>(Tiered vs Eager) | `cold_200` CodeGen |
-|---|---|---|---|---|---|---|
-| **Windows x64** (MSVC, SSE2) | **7.56x** / 8.29x | **3.41x** / 3.15x | **5.32x** / 5.88x | **9.04x** | **10.26x** vs 1.99x | `0.00 KB` |
-| **Windows x64 AVX2** (MSVC) | **7.92x** / 8.72x | **3.51x** / 3.20x | **5.49x** / 6.07x | **9.71x** | **8.72x** vs 2.02x | `0.00 KB` |
-| **Windows x86** (MSVC, Win32) | **6.81x** / 6.59x | **2.83x** / 2.51x | **4.66x** / 4.76x | **3.69x** | **10.14x** vs 1.50x | `0.00 KB` |
-| **Linux x64** (GCC, WSL) | **6.68x** / 6.98x | **2.88x** / 2.97x | **4.68x** / 5.26x | **7.94x** | **7.60x** vs 1.10x | `0.00 KB` |
-| **Linux x86** (GCC `-m32`, WSL) | **5.81x** / 5.21x | **2.57x** / 2.52x | **4.05x** / 3.91x | **3.03x** | **9.05x** vs 1.53x | `0.00 KB` |
-| **Linux ARM64** (GCC, AArch64) | **7.49x** / 7.93x | **2.76x** / 2.81x | **5.04x** / 5.66x | **12.16x** | **7.65x** vs 1.40x | `0.00 KB` |
+Measured on native CI hardware (`asjit_bench --suite all --rounds 3`, no QEMU):
+
+| Platform | Micro (13)<br>Geomean / Total | Workload (6)<br>Geomean / Total | `osr_single_call` | `pgo_monomorphic_intf`<br>(Tiered vs Eager) | `cold_200` CodeGen |
+|---|---|---|---|---|---|
+| **Linux x64** (`ubuntu-latest`, GCC) | **7.43x** / 7.91x | **3.26x** / 3.28x | **6.89x** | **9.02x** vs 1.33x | `0.00 KB` |
+| **Linux x86** (`ubuntu-latest`, GCC `-m32`) | **6.54x** / 5.74x | **2.72x** / 2.74x | **6.68x** | **10.91x** vs 1.31x | `0.00 KB` |
+| **Linux ARM64** (`ubuntu-24.04-arm`, GCC) | **4.08x** / 3.86x | **2.29x** / 2.19x | **8.18x** | **7.67x** vs 1.63x | `0.00 KB` |
+| **Linux-Bionic x86_64** (Android NDK, KVM) | **13.18x** / 15.70x | **2.83x** / 3.01x | **7.36x** | **5.67x** vs 2.82x | `0.00 KB` |
+| **Linux-Bionic arm64-v8a** (Android NDK, native ARM64) | **4.84x** / 4.70x | **2.19x** / 2.03x | **8.98x** | **7.53x** vs 1.50x | `0.00 KB` |
+| **Windows x64** (`windows-latest`, MSVC) | **6.47x** / 6.26x | **2.72x** / 2.49x | **9.65x** | **9.89x** vs 1.40x | `0.00 KB` |
+| **Windows x86** (`windows-latest`, MSVC) | **8.38x** / 7.57x | **4.03x** / 3.76x | **15.27x** | **15.64x** vs 1.83x | `0.00 KB` |
+| **Windows ARM64** (`windows-11-arm`, MSVC) | **7.33x** / 7.61x | **2.42x** / 2.14x | **15.04x** | **7.52x** vs 1.37x | `0.00 KB` |
 
 ## Configuration & Embedding Guide
 
