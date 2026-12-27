@@ -1,0 +1,335 @@
+name: Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      rounds:
+        description: "Benchmark rounds per case"
+        required: false
+        default: "3"
+        type: string
+
+concurrency:
+  group: benchmark-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # Linux (glibc): x64, x86, native arm64
+  # ---------------------------------------------------------------------------
+  linux:
+    name: Bench Linux ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            label: Linux x64
+            os: ubuntu-latest
+            build_dir: build-linux-x64
+            packages: ninja-build
+            cmake_args: ""
+
+          - arch: x86
+            label: Linux x86
+            os: ubuntu-latest
+            build_dir: build-linux-x86
+            packages: ninja-build g++-multilib gcc-multilib
+            cmake_args: -DASJIT_FORCE_32BIT=ON
+
+          - arch: arm64
+            label: Linux arm64
+            os: ubuntu-24.04-arm
+            build_dir: build-linux-arm64
+            packages: ninja-build
+            cmake_args: ""
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ${{ matrix.packages }}
+
+      - name: Configure & Build
+        run: |
+          cmake -S . -B ${{ matrix.build_dir }} -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DASJIT_BUILD_SHARED=ON \
+            -DASJIT_BUILD_TESTS=OFF \
+            -DASJIT_BUILD_BENCHMARKS=ON \
+            ${{ matrix.cmake_args }}
+          cmake --build ${{ matrix.build_dir }} --target asjit_bench --parallel
+
+      - name: Run Benchmark
+        run: |
+          mkdir -p bench-out
+          ./${{ matrix.build_dir }}/tests/asjit_bench \
+            --suite all \
+            --rounds "${{ inputs.rounds || '3' }}" \
+            --scripts-dir tests/benchmarks/scripts \
+            | tee "bench-out/${{ matrix.label }}.txt"
+          {
+            echo "### ${{ matrix.label }}"
+            echo '```text'
+            cat "bench-out/${{ matrix.label }}.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload result
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-linux-${{ matrix.arch }}
+          path: bench-out/
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # Linux-Bionic x86_64: KVM Android Emulator
+  # ---------------------------------------------------------------------------
+  linux-bionic-x64:
+    name: Bench Linux-Bionic x86_64
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Install Ninja & enable KVM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Configure & Build
+        run: |
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT}}}"
+          cmake -S . -B build-bionic-x64 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK_DIR/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=x86_64 \
+            -DANDROID_PLATFORM=android-24 \
+            -DANDROID_STL=c++_shared \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DASJIT_BUILD_SHARED=ON \
+            -DASJIT_BUILD_TESTS=OFF \
+            -DASJIT_BUILD_BENCHMARKS=ON
+          cmake --build build-bionic-x64 --target asjit_bench --parallel
+          cp "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/x86_64-linux-android/libc++_shared.so" build-bionic-x64/
+
+      - name: Run Benchmark on Android Emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 30
+          target: google_apis
+          arch: x86_64
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          force-avd-creation: false
+          script: bash .github/scripts/run-android-bench.sh build-bionic-x64 "${{ inputs.rounds || '3' }}" "bench-out/Linux-Bionic x86_64.txt"
+
+      - name: Write summary
+        run: |
+          {
+            echo "### Linux-Bionic x86_64"
+            echo '```text'
+            cat "bench-out/Linux-Bionic x86_64.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload result
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-bionic-x64
+          path: bench-out/
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # Linux-Bionic arm64-v8a: NDK cross-compile -> native ubuntu-24.04-arm run
+  # ---------------------------------------------------------------------------
+  linux-bionic-arm64-build:
+    name: Bench Linux-Bionic arm64-v8a (build)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Install Ninja & simg2img
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build android-sdk-libsparse-utils
+
+      - name: Cache official Bionic arm64-v8a rootfs
+        uses: actions/cache@v4
+        with:
+          path: /tmp/bionic-arm64-rootfs
+          key: bionic-rootfs-android-24-arm64-v8a-v1
+
+      - name: Prepare official Bionic arm64-v8a rootfs
+        run: bash .github/scripts/extract-bionic-rootfs.sh "system-images;android-24;default;arm64-v8a" /tmp/bionic-arm64-rootfs
+
+      - name: Configure, Build & Bundle
+        run: |
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT}}}"
+          cmake -S . -B build-bionic-arm64 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK_DIR/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-24 \
+            -DANDROID_STL=c++_shared \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DASJIT_BUILD_SHARED=ON \
+            -DASJIT_BUILD_TESTS=OFF \
+            -DASJIT_BUILD_BENCHMARKS=ON
+          cmake --build build-bionic-arm64 --target asjit_bench --parallel
+          cp "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" build-bionic-arm64/
+          tar -czf bionic-arm64-bench-bundle.tar.gz \
+            build-bionic-arm64/libasjit.so \
+            build-bionic-arm64/libc++_shared.so \
+            build-bionic-arm64/tests/asjit_bench \
+            -C /tmp bionic-arm64-rootfs
+
+      - name: Upload bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: bionic-arm64-bench-bundle
+          path: bionic-arm64-bench-bundle.tar.gz
+          retention-days: 1
+
+  linux-bionic-arm64-run:
+    name: Bench Linux-Bionic arm64-v8a (native ARM64)
+    needs: linux-bionic-arm64-build
+    runs-on: ubuntu-24.04-arm
+
+    steps:
+      - name: Checkout benchmark scripts
+        uses: actions/checkout@v6
+
+      - name: Download bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: bionic-arm64-bench-bundle
+
+      - name: Run Benchmark natively on ARM64
+        run: |
+          tar -xzf bionic-arm64-bench-bundle.tar.gz
+          sudo ln -sfn "$PWD/bionic-arm64-rootfs/system" /system
+          mkdir -p bench-out
+          LD_LIBRARY_PATH="$PWD/build-bionic-arm64" \
+            ./build-bionic-arm64/tests/asjit_bench \
+            --suite all \
+            --rounds "${{ inputs.rounds || '3' }}" \
+            --scripts-dir tests/benchmarks/scripts \
+            | tee "bench-out/Linux-Bionic arm64-v8a.txt"
+          {
+            echo "### Linux-Bionic arm64-v8a"
+            echo '```text'
+            cat "bench-out/Linux-Bionic arm64-v8a.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload result
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-bionic-arm64
+          path: bench-out/
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # Windows (MSVC): x64, x86, native arm64
+  # ---------------------------------------------------------------------------
+  windows:
+    name: Bench Windows ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            label: Windows x64
+            os: windows-latest
+            build_dir: build-win-x64
+            platform: x64
+
+          - arch: x86
+            label: Windows x86
+            os: windows-latest
+            build_dir: build-win-x86
+            platform: Win32
+
+          - arch: arm64
+            label: Windows arm64
+            os: windows-11-arm
+            build_dir: build-win-arm64
+            platform: ARM64
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Configure & Build
+        shell: pwsh
+        run: |
+          cmake -S . -B ${{ matrix.build_dir }} -A ${{ matrix.platform }} `
+            -DASJIT_BUILD_SHARED=ON `
+            -DASJIT_BUILD_TESTS=OFF `
+            -DASJIT_BUILD_BENCHMARKS=ON
+          cmake --build ${{ matrix.build_dir }} --config Release --target asjit_bench --parallel
+
+      - name: Run Benchmark
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path bench-out | Out-Null
+          $outFile = "bench-out/${{ matrix.label }}.txt"
+          & ".\${{ matrix.build_dir }}\tests\Release\asjit_bench.exe" `
+            --suite all `
+            --rounds "${{ inputs.rounds || '3' }}" `
+            --scripts-dir tests/benchmarks/scripts | Tee-Object -FilePath $outFile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          @(
+            "### ${{ matrix.label }}",
+            '```text',
+            (Get-Content -Raw $outFile),
+            '```'
+          ) | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      - name: Upload result
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-windows-${{ matrix.arch }}
+          path: bench-out/
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # Combined 8-Platform Summary Table
+  # ---------------------------------------------------------------------------
+  summary:
+    name: Benchmark Summary
+    needs: [linux, linux-bionic-x64, linux-bionic-arm64-run, windows]
+    if: always()
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Download all benchmark results
+        uses: actions/download-artifact@v4
+        with:
+          pattern: bench-*
+          path: bench-results
+          merge-multiple: true
+
+      - name: Render Summary Table
+        run: python3 .github/scripts/summarize-benchmarks.py bench-results
