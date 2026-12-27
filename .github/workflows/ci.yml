@@ -67,22 +67,11 @@ jobs:
         run: ctest --test-dir ${{ matrix.build_dir }} --output-on-failure
 
   # ---------------------------------------------------------------------------
-  # Linux-Bionic (Android NDK): x86_64 (KVM) & arm64-v8a (Apple Silicon HVF)
+  # Linux-Bionic (Android NDK) x86_64: build + CTest on KVM Android Emulator
   # ---------------------------------------------------------------------------
-  linux-bionic:
-    name: Linux-Bionic ${{ matrix.abi }}
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - abi: x86_64
-            os: ubuntu-latest
-            build_dir: build-bionic-x64
-
-          - abi: arm64-v8a
-            os: macos-latest
-            build_dir: build-bionic-arm64
+  linux-bionic-x64:
+    name: Linux-Bionic x86_64
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
@@ -90,62 +79,82 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install Ninja
-        shell: bash
+      - name: Install Ninja & enable KVM
         run: |
-          if [ "${{ runner.os }}" = "Linux" ]; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends ninja-build
-          elif ! command -v ninja >/dev/null 2>&1; then
-            brew install ninja
-          fi
-
-      - name: Enable KVM (Linux)
-        if: runner.os == 'Linux'
-        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
       - name: Configure
-        shell: bash
         run: |
-          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}}"
-          if [ -z "$NDK_DIR" ] && [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME/ndk" ]; then
-            NDK_DIR="$(ls -d "$ANDROID_HOME/ndk"/* | sort -V | tail -n 1)"
-          fi
-          echo "Using Android NDK: $NDK_DIR"
-          test -n "$NDK_DIR"
-
-          chmod +x .github/scripts/adb-ctest-runner.sh
-          cmake -S . -B ${{ matrix.build_dir }} -G Ninja \
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT}}}"
+          cmake -S . -B build-bionic-x64 -G Ninja \
             -DCMAKE_TOOLCHAIN_FILE="$NDK_DIR/build/cmake/android.toolchain.cmake" \
-            -DANDROID_ABI=${{ matrix.abi }} \
+            -DANDROID_ABI=x86_64 \
             -DANDROID_PLATFORM=android-24 \
             -DCMAKE_BUILD_TYPE=Release \
             -DASJIT_BUILD_SHARED=ON \
             -DCMAKE_CROSSCOMPILING_EMULATOR="$PWD/.github/scripts/adb-ctest-runner.sh"
 
       - name: Build
-        run: cmake --build ${{ matrix.build_dir }} --parallel
+        run: cmake --build build-bionic-x64 --parallel
 
       - name: Test on Android Emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 30
           target: google_apis
-          arch: ${{ matrix.abi }}
+          arch: x86_64
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           disable-animations: true
           force-avd-creation: false
-          script: |
-            set -euo pipefail
-            export ASJIT_ADB_DIR=/data/local/tmp/asjit
-            export ASJIT_HOST_SCRIPTS_DIR="$PWD/tests/scripts"
-            adb shell "rm -rf '$ASJIT_ADB_DIR' && mkdir -p '$ASJIT_ADB_DIR'"
-            adb push "${{ matrix.build_dir }}/libasjit.so" "$ASJIT_ADB_DIR/libasjit.so"
-            adb push "$ASJIT_HOST_SCRIPTS_DIR" "$ASJIT_ADB_DIR/scripts"
-            ctest --test-dir ${{ matrix.build_dir }} --output-on-failure
+          script: bash .github/scripts/run-android-ctest.sh build-bionic-x64
+
+  # ---------------------------------------------------------------------------
+  # Linux-Bionic (Android NDK) arm64-v8a: build + CTest via QEMU + official Bionic
+  # ---------------------------------------------------------------------------
+  linux-bionic-arm64:
+    name: Linux-Bionic arm64-v8a
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Install Ninja, QEMU, and simg2img
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build qemu-user android-sdk-libsparse-utils
+
+      - name: Cache official Bionic arm64-v8a rootfs
+        uses: actions/cache@v4
+        with:
+          path: /tmp/bionic-arm64-rootfs
+          key: bionic-rootfs-android-24-arm64-v8a-v1
+
+      - name: Prepare official Bionic arm64-v8a rootfs
+        run: bash .github/scripts/extract-bionic-rootfs.sh "system-images;android-24;default;arm64-v8a" /tmp/bionic-arm64-rootfs
+
+      - name: Configure
+        run: |
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT}}}"
+          cmake -S . -B build-bionic-arm64 -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK_DIR/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-24 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DASJIT_BUILD_SHARED=ON \
+            "-DCMAKE_CROSSCOMPILING_EMULATOR=qemu-aarch64;-L;/tmp/bionic-arm64-rootfs;-E;LD_LIBRARY_PATH=$PWD/build-bionic-arm64"
+
+      - name: Build
+        run: cmake --build build-bionic-arm64 --parallel
+
+      - name: Test
+        run: ctest --test-dir build-bionic-arm64 --output-on-failure
 
   # ---------------------------------------------------------------------------
   # Windows (MSVC): x64, x86, arm64 (build-only)
