@@ -60,13 +60,13 @@ def parse_bench_log(text: str) -> dict:
         mode = parts[0]
         code_kb = parts[5]
         speedup = parts[7]
-        if current_scenario == "osr_single_call" and mode == "Tiered":
+        if current_scenario.startswith("osr_single_call") and mode == "Tiered":
             data["osr"] = speedup
-        elif current_scenario == "pgo_monomorphic_intf" and mode == "Tiered":
+        elif current_scenario.startswith("pgo_monomorphic_intf") and mode == "Tiered":
             data["pgo_tiered"] = speedup
-        elif current_scenario == "pgo_monomorphic_intf" and mode == "Eager":
+        elif current_scenario.startswith("pgo_monomorphic_intf") and mode == "Eager":
             data["pgo_eager"] = speedup
-        elif current_scenario == "cold_200" and mode == "Tiered":
+        elif current_scenario.startswith("cold_200") and mode == "Tiered":
             data["cold_kb"] = f"{code_kb} KB"
 
     return data
