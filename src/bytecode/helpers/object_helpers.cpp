@@ -150,6 +150,13 @@ int BcFree(asSVMRegisters* regs, const asDWORD* bc) {
         StoreLocal<asPWORD>(regs, off, 0);
     }
     regs->programPointer = NextBc(bc, 1 + AS_PTR_SIZE);
+    if (ctx->m_doAbort) {
+        ctx->m_status = asEXECUTION_ABORTED;
+        return kJitBcExit;
+    }
+    if (ctx->m_status != asEXECUTION_ACTIVE) {
+        return kJitBcExit;
+    }
     return kJitBcContinue;
 }
 
@@ -235,6 +242,13 @@ int BcRefCpyV(asSVMRegisters* regs, const asDWORD* bc) {
     }
     StoreUnaligned<void*>(dst, src);
     regs->programPointer = NextBc(bc, 1 + AS_PTR_SIZE);
+    if (ctx->m_doAbort) {
+        ctx->m_status = asEXECUTION_ABORTED;
+        return kJitBcExit;
+    }
+    if (ctx->m_status != asEXECUTION_ACTIVE) {
+        return kJitBcExit;
+    }
     return kJitBcContinue;
 }
 

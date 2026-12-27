@@ -10,6 +10,8 @@ option(ASJIT_BUILD_TESTS      "Build unit and consistency tests" ON)
 option(ASJIT_BUILD_BENCHMARKS "Build benchmark runner (asjit_bench)" ON)
 option(ASJIT_ENABLE_AVX2      "Require and enable AVX2 code generation on x86/x64" OFF)
 option(ASJIT_FORCE_32BIT      "Force 32-bit x86 (-m32) build on 64-bit Unix hosts" OFF)
+set(ASJIT_EXTERNAL_ANGELSCRIPT_DIR "" CACHE PATH
+    "Path to an external AngelScript sdk/angelscript directory when the host compiles AngelScript itself")
 
 if(ASJIT_FORCE_32BIT AND UNIX AND NOT APPLE)
     add_compile_options(-m32)
@@ -78,28 +80,41 @@ endif()
 
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-# ---- Third-party: AngelScript (unmodified upstream submodule) ----
-set(AS_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
-set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
-add_subdirectory(thirdparty/angelscript/sdk/angelscript/projects/cmake EXCLUDE_FROM_ALL)
+# ---- Third-party: AngelScript ----
+if(ASJIT_EXTERNAL_ANGELSCRIPT_DIR)
+    set(ASJIT_AS_INCLUDE_DIR "${ASJIT_EXTERNAL_ANGELSCRIPT_DIR}/include")
+    set(ASJIT_AS_SOURCE_DIR  "${ASJIT_EXTERNAL_ANGELSCRIPT_DIR}/source")
+    if(NOT EXISTS "${ASJIT_AS_INCLUDE_DIR}/angelscript.h" OR NOT EXISTS "${ASJIT_AS_SOURCE_DIR}/as_context.h")
+        message(FATAL_ERROR
+            "ASJIT_EXTERNAL_ANGELSCRIPT_DIR ('${ASJIT_EXTERNAL_ANGELSCRIPT_DIR}') must contain "
+            "include/angelscript.h and source/as_context.h")
+    endif()
+else()
+    set(AS_DISABLE_INSTALL ON CACHE BOOL "" FORCE)
+    set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+    add_subdirectory(thirdparty/angelscript/sdk/angelscript/projects/cmake EXCLUDE_FROM_ALL)
 
-# Strip ANGELSCRIPT_EXPORT so AngelScript stays cleanly statically linked inside asjit
-get_target_property(_as_defs angelscript COMPILE_DEFINITIONS)
-if(_as_defs)
-    list(REMOVE_ITEM _as_defs ANGELSCRIPT_EXPORT -DANGELSCRIPT_EXPORT)
-    set_target_properties(angelscript PROPERTIES COMPILE_DEFINITIONS "${_as_defs}")
-endif()
+    # Strip ANGELSCRIPT_EXPORT so AngelScript stays cleanly statically linked inside asjit
+    get_target_property(_as_defs angelscript COMPILE_DEFINITIONS)
+    if(_as_defs)
+        list(REMOVE_ITEM _as_defs ANGELSCRIPT_EXPORT -DANGELSCRIPT_EXPORT)
+        set_target_properties(angelscript PROPERTIES COMPILE_DEFINITIONS "${_as_defs}")
+    endif()
 
-# Work around upstream AngelScript as_callfunc_x64_gcc.cpp CFI bug under Clang + -O*:
-# X64_CallFunction emits `.cfi_def_cfa_register r15` when __OPTIMIZE__ is defined,
-# which corrupts CFA when -fno-omit-frame-pointer is active (e.g. Android NDK x86_64)
-# and breaks C++ exception unwinding across host calls. Mirror GCC's optimize(0) here.
-if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND ASJIT_TARGET_ARCH STREQUAL "x64" AND UNIX)
-    set_source_files_properties(
-        "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/angelscript/sdk/angelscript/source/as_callfunc_x64_gcc.cpp"
-        TARGET_DIRECTORY angelscript
-        PROPERTIES COMPILE_OPTIONS "-O0"
-    )
+    # Work around upstream AngelScript as_callfunc_x64_gcc.cpp CFI bug under Clang + -O*:
+    # X64_CallFunction emits `.cfi_def_cfa_register r15` when __OPTIMIZE__ is defined,
+    # which corrupts CFA when -fno-omit-frame-pointer is active (e.g. Android NDK x86_64)
+    # and breaks C++ exception unwinding across host calls. Mirror GCC's optimize(0) here.
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND ASJIT_TARGET_ARCH STREQUAL "x64" AND UNIX)
+        set_source_files_properties(
+            "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/angelscript/sdk/angelscript/source/as_callfunc_x64_gcc.cpp"
+            TARGET_DIRECTORY angelscript
+            PROPERTIES COMPILE_OPTIONS "-O0"
+        )
+    endif()
+
+    set(ASJIT_AS_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/angelscript/sdk/angelscript/include")
+    set(ASJIT_AS_SOURCE_DIR  "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/angelscript/sdk/angelscript/source")
 endif()
 
 # ---- Third-party: AsmJit (latest upstream submodule) ----
@@ -195,8 +210,8 @@ target_include_directories(asjit
         $<INSTALL_INTERFACE:include>
     PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
-        ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/angelscript/sdk/angelscript/include
-        ${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/angelscript/sdk/angelscript/source
+        ${ASJIT_AS_INCLUDE_DIR}
+        ${ASJIT_AS_SOURCE_DIR}
 )
 
 target_compile_definitions(asjit PRIVATE
@@ -212,7 +227,11 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 
 find_package(Threads REQUIRED)
-target_link_libraries(asjit PRIVATE angelscript asmjit::asmjit Threads::Threads)
+if(ASJIT_EXTERNAL_ANGELSCRIPT_DIR)
+    target_link_libraries(asjit PRIVATE asmjit::asmjit Threads::Threads)
+else()
+    target_link_libraries(asjit PRIVATE angelscript asmjit::asmjit Threads::Threads)
+endif()
 if(UNIX AND NOT APPLE)
     target_link_libraries(asjit PRIVATE ${CMAKE_DL_LIBS})
 endif()

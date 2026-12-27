@@ -746,8 +746,16 @@ void* FastThisCall1ObjLast(asSVMRegisters* regs, asCScriptFunction* function, vo
     return ptr;
 }
 
+template <typename T>
+inline void ForwardAppExceptionIfSupported(T* ctx) {
+    if constexpr (requires(T* c) { c->ForwardAppException(); }) {
+        ctx->ForwardAppException();
+    }
+}
+
 int FinishSystemCall(asSVMRegisters* regs) {
     auto* ctx = Ctx(regs);
+    ForwardAppExceptionIfSupported(ctx);
     if (ctx->m_doSuspend) {
         ctx->m_status = asEXECUTION_SUSPENDED;
         return kJitBcExit;
@@ -758,6 +766,7 @@ int FinishSystemCall(asSVMRegisters* regs) {
 int FinishSystemCallAt(asSVMRegisters* regs, asCScriptFunction* function,
                        const asSTryCatchInfo* catchInfo, int catchNeedsCleanup) {
     auto* ctx = Ctx(regs);
+    ForwardAppExceptionIfSupported(ctx);
     if (ctx->m_status == asEXECUTION_EXCEPTION && ctx->m_exceptionWillBeCaught) {
         CatchLocalException(ctx, regs, function, catchInfo, catchNeedsCleanup);
         const asDWORD* catchBc = function->scriptData->byteCode.AddressOf() + catchInfo->catchPos;
@@ -982,6 +991,7 @@ int BcThiscall1(asSVMRegisters* regs, const asDWORD* bc) {
     }
 #endif
     ctx->m_callingSystemFunction = nullptr;
+    ForwardAppExceptionIfSupported(ctx);
     StoreValueRegPtr(regs, reinterpret_cast<asPWORD>(ptr));
     regs->programPointer = NextBc(bc, 2);
     if (regs->doProcessSuspend) {
