@@ -52,7 +52,7 @@ int main() {
     };
 
     {
-        std::vector<std::jthread> workers;
+        std::vector<std::thread> workers;
         workers.reserve(kThreads);
         for (int t = 0; t < kThreads; ++t) {
             workers.emplace_back([&, t]() {
@@ -69,6 +69,9 @@ int main() {
                 }
                 ctx->Release();
             });
+        }
+        for (auto& w : workers) {
+            w.join();
         }
     }
 

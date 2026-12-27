@@ -11,7 +11,7 @@ namespace asjit::codegen::x86be {
 
 namespace {
 
-void DivI64Helper(asDWORD aLo, asDWORD aHi, asDWORD bLo, asDWORD bHi, asDWORD* out) noexcept {
+[[maybe_unused]] void DivI64Helper(asDWORD aLo, asDWORD aHi, asDWORD bLo, asDWORD bHi, asDWORD* out) noexcept {
     const int64_t a = static_cast<int64_t>(asQWORD(aLo) | (asQWORD(aHi) << 32));
     const int64_t b = static_cast<int64_t>(asQWORD(bLo) | (asQWORD(bHi) << 32));
     const auto r = static_cast<asQWORD>(a / b);
@@ -19,7 +19,7 @@ void DivI64Helper(asDWORD aLo, asDWORD aHi, asDWORD bLo, asDWORD bHi, asDWORD* o
     out[1] = static_cast<asDWORD>(r >> 32);
 }
 
-void ModI64Helper(asDWORD aLo, asDWORD aHi, asDWORD bLo, asDWORD bHi, asDWORD* out) noexcept {
+[[maybe_unused]] void ModI64Helper(asDWORD aLo, asDWORD aHi, asDWORD bLo, asDWORD bHi, asDWORD* out) noexcept {
     const int64_t a = static_cast<int64_t>(asQWORD(aLo) | (asQWORD(aHi) << 32));
     const int64_t b = static_cast<int64_t>(asQWORD(bLo) | (asQWORD(bHi) << 32));
     const auto r = static_cast<asQWORD>(a % b);
@@ -27,7 +27,7 @@ void ModI64Helper(asDWORD aLo, asDWORD aHi, asDWORD bLo, asDWORD bHi, asDWORD* o
     out[1] = static_cast<asDWORD>(r >> 32);
 }
 
-void DivU64Helper(asDWORD aLo, asDWORD aHi, asDWORD bLo, asDWORD bHi, asDWORD* out) noexcept {
+[[maybe_unused]] void DivU64Helper(asDWORD aLo, asDWORD aHi, asDWORD bLo, asDWORD bHi, asDWORD* out) noexcept {
     const asQWORD a = asQWORD(aLo) | (asQWORD(aHi) << 32);
     const asQWORD b = asQWORD(bLo) | (asQWORD(bHi) << 32);
     const asQWORD r = a / b;
@@ -35,7 +35,7 @@ void DivU64Helper(asDWORD aLo, asDWORD aHi, asDWORD bLo, asDWORD bHi, asDWORD* o
     out[1] = static_cast<asDWORD>(r >> 32);
 }
 
-void ModU64Helper(asDWORD aLo, asDWORD aHi, asDWORD bLo, asDWORD bHi, asDWORD* out) noexcept {
+[[maybe_unused]] void ModU64Helper(asDWORD aLo, asDWORD aHi, asDWORD bLo, asDWORD bHi, asDWORD* out) noexcept {
     const asQWORD a = asQWORD(aLo) | (asQWORD(aHi) << 32);
     const asQWORD b = asQWORD(bLo) | (asQWORD(bHi) << 32);
     const asQWORD r = a % b;

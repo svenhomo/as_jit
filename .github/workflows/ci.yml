@@ -73,6 +73,43 @@ jobs:
         if: ${{ matrix.run_tests }}
         run: ctest --test-dir ${{ matrix.build_dir }} --output-on-failure
 
+  linux-bionic:
+    name: Linux-Bionic ${{ matrix.abi }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: x86_64
+            build_dir: build-bionic-x64
+          - abi: arm64-v8a
+            build_dir: build-bionic-arm64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Install Ninja
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ninja-build
+
+      - name: Configure
+        run: |
+          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT}}}"
+          test -n "$NDK_DIR"
+          cmake -S . -B ${{ matrix.build_dir }} -G Ninja \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK_DIR/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=${{ matrix.abi }} \
+            -DANDROID_PLATFORM=android-24 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DASJIT_BUILD_SHARED=ON
+
+      - name: Build
+        run: cmake --build ${{ matrix.build_dir }} --parallel
+
   windows:
     name: Windows ${{ matrix.arch }}
     runs-on: windows-latest

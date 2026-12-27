@@ -44,6 +44,17 @@ ctest --test-dir build-linux --output-on-failure
 cmake -S . -B build-linux32 -G Ninja -DCMAKE_BUILD_TYPE=Release -DASJIT_FORCE_32BIT=ON
 cmake --build build-linux32
 ctest --test-dir build-linux32 --output-on-failure
+
+# Linux-Bionic / Android NDK (x86_64 & arm64-v8a / ARMv8)
+cmake -S . -B build-bionic-x64 -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+  -DANDROID_ABI=x86_64 -DANDROID_PLATFORM=android-24 -DCMAKE_BUILD_TYPE=Release
+cmake --build build-bionic-x64
+
+cmake -S . -B build-bionic-arm64 -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
+  -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DCMAKE_BUILD_TYPE=Release
+cmake --build build-bionic-arm64
 ```
 
 ## Benchmarker (`asjit_bench`)
