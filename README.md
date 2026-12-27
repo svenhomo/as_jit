@@ -163,3 +163,14 @@ asjit_destroy_engine(jit);
 3. **Single AngelScript Instance**: Ensure `asjit` and the host `.so` agree on the exact same AngelScript version, compile flags, and linkage (avoid linking two separate copies of AngelScript into the same process boundary).
 4. **Destruction Order**: Always destroy `asjit::JitEngine` (`jit.reset()` or `asjit_destroy_engine(jit)`) **before** calling `engine->ShutDownAndRelease()` / `engine->Release()`.
 5. **Pre-compiled Bytecode (`SaveByteCode` / `LoadByteCode`)**: If loading saved bytecode into a JIT-enabled engine, enable `engine->SetEngineProperty(asEP_INCLUDE_JIT_INSTRUCTIONS, 1)` on the engine that saves the bytecode so `asBC_JitEntry` instructions are preserved.
+
+## License
+
+`asjit` is licensed under the **GNU General Public License v3.0 or later** (`SPDX-License-Identifier: GPL-3.0-or-later`). See [LICENSE](LICENSE) for the full license text.
+
+### Third-Party Dependencies
+
+Upstream libraries included as Git submodules under `thirdparty/` retain their own original upstream licenses:
+
+- **AngelScript** (`thirdparty/angelscript`): `Zlib` License — see `thirdparty/angelscript/LICENSE.md`
+- **AsmJit** (`thirdparty/asmjit`): `Zlib` License — see `thirdparty/asmjit/LICENSE.md`
