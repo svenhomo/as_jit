@@ -46,6 +46,7 @@ cmake --build build-linux32
 ctest --test-dir build-linux32 --output-on-failure
 
 # Linux-Bionic / Android NDK (x86_64 & arm64-v8a / ARMv8)
+# (Add -DASJIT_BUILD_SHARED=ON -DANDROID_STL=c++_shared when building libasjit.so)
 cmake -S . -B build-bionic-x64 -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_HOME/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI=x86_64 -DANDROID_PLATFORM=android-24 -DCMAKE_BUILD_TYPE=Release
