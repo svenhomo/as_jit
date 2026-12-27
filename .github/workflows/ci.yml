@@ -13,34 +13,32 @@ concurrency:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # Linux (glibc): x64, x86, arm64 (QEMU user-mode)
+  # Linux (glibc): x64, x86, native arm64 (ubuntu-24.04-arm, no QEMU)
   # ---------------------------------------------------------------------------
   linux:
     name: Linux ${{ matrix.arch }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: x64
+            os: ubuntu-latest
             build_dir: build-linux-x64
             packages: ninja-build
             cmake_args: ""
 
           - arch: x86
+            os: ubuntu-latest
             build_dir: build-linux-x86
             packages: ninja-build g++-multilib gcc-multilib
             cmake_args: -DASJIT_FORCE_32BIT=ON
 
           - arch: arm64
+            os: ubuntu-24.04-arm
             build_dir: build-linux-arm64
-            packages: ninja-build g++-aarch64-linux-gnu qemu-user
-            cmake_args: >-
-              -DCMAKE_SYSTEM_NAME=Linux
-              -DCMAKE_SYSTEM_PROCESSOR=aarch64
-              -DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc
-              -DCMAKE_CXX_COMPILER=aarch64-linux-gnu-g++
-              "-DCMAKE_CROSSCOMPILING_EMULATOR=qemu-aarch64;-L;/usr/aarch64-linux-gnu"
+            packages: ninja-build
+            cmake_args: ""
 
     steps:
       - name: Checkout
@@ -117,10 +115,12 @@ jobs:
           script: bash .github/scripts/run-android-ctest.sh build-bionic-x64
 
   # ---------------------------------------------------------------------------
-  # Linux-Bionic (Android NDK) arm64-v8a: build + CTest via QEMU + official Bionic
+  # Linux-Bionic (Android NDK) arm64-v8a:
+  #   1. Cross-compile with official Linux x86_64 NDK (Google provides x86_64 host NDK only)
+  #   2. Execute CTest natively on ubuntu-24.04-arm (real ARM64 hardware, no QEMU)
   # ---------------------------------------------------------------------------
-  linux-bionic-arm64:
-    name: Linux-Bionic arm64-v8a
+  linux-bionic-arm64-build:
+    name: Linux-Bionic arm64-v8a (build)
     runs-on: ubuntu-latest
 
     steps:
@@ -129,10 +129,10 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install Ninja, QEMU, and simg2img
+      - name: Install Ninja & simg2img
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ninja-build qemu-user android-sdk-libsparse-utils
+          sudo apt-get install -y --no-install-recommends ninja-build android-sdk-libsparse-utils
 
       - name: Cache official Bionic arm64-v8a rootfs
         uses: actions/cache@v4
@@ -152,64 +152,78 @@ jobs:
             -DANDROID_PLATFORM=android-24 \
             -DANDROID_STL=c++_shared \
             -DCMAKE_BUILD_TYPE=Release \
-            -DASJIT_BUILD_SHARED=ON \
-            "-DCMAKE_CROSSCOMPILING_EMULATOR=qemu-aarch64;-L;/tmp/bionic-arm64-rootfs;-E;LD_LIBRARY_PATH=$PWD/build-bionic-arm64"
+            -DASJIT_BUILD_SHARED=ON
 
-      - name: Build
+      - name: Build & bundle test artifacts
         run: |
           cmake --build build-bionic-arm64 --parallel
           NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT}}}"
           cp "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so" build-bionic-arm64/
+          tar -czf bionic-arm64-test-bundle.tar.gz \
+            build-bionic-arm64/libasjit.so \
+            build-bionic-arm64/libc++_shared.so \
+            build-bionic-arm64/CTestTestfile.cmake \
+            build-bionic-arm64/tests/CTestTestfile.cmake \
+            build-bionic-arm64/tests/asjit_*_test \
+            -C /tmp bionic-arm64-rootfs
 
-      - name: Test
-        run: ctest --test-dir build-bionic-arm64 --output-on-failure
+      - name: Upload test bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: bionic-arm64-test-bundle
+          path: bionic-arm64-test-bundle.tar.gz
+          retention-days: 1
+
+  linux-bionic-arm64-test:
+    name: Linux-Bionic arm64-v8a (native ARM64 test)
+    needs: linux-bionic-arm64-build
+    runs-on: ubuntu-24.04-arm
+
+    steps:
+      - name: Checkout test scripts
+        uses: actions/checkout@v6
+
+      - name: Download test bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: bionic-arm64-test-bundle
+
+      - name: Test natively on ARM64
+        run: |
+          tar -xzf bionic-arm64-test-bundle.tar.gz
+          sudo ln -sfn "$PWD/bionic-arm64-rootfs/system" /system
+          LD_LIBRARY_PATH="$PWD/build-bionic-arm64" ctest --test-dir build-bionic-arm64 --output-on-failure
 
   # ---------------------------------------------------------------------------
-  # Windows (MSVC): x64, x86, arm64 (build-only)
+  # Windows (MSVC): x64, x86, native arm64 (windows-11-arm)
   # ---------------------------------------------------------------------------
   windows:
     name: Windows ${{ matrix.arch }}
-    runs-on: windows-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - arch: x64
+            os: windows-latest
             build_dir: build-win-x64
             platform: x64
-            run_tests: true
 
           - arch: x86
+            os: windows-latest
             build_dir: build-win-x86
             platform: Win32
-            run_tests: true
 
           - arch: arm64
+            os: windows-11-arm
             build_dir: build-win-arm64
             platform: ARM64
-            run_tests: false
 
     steps:
       - name: Checkout
         uses: actions/checkout@v6
         with:
           submodules: recursive
-
-      - name: Ensure MSVC ARM64 toolset
-        if: matrix.arch == 'arm64'
-        shell: pwsh
-        run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $vsPath = & $vswhere -latest -property installationPath
-          $arm64Asm = Get-ChildItem -Path "$vsPath\VC\Tools\MSVC" -Recurse -Filter "armasm64.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $arm64Asm) {
-            Write-Host "Installing MSVC ARM64 build tools..."
-            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
-            Start-Process -FilePath $installer -ArgumentList `
-              "modify", "--installPath", "`"$vsPath`"", `
-              "--add", "Microsoft.VisualStudio.Component.VC.Tools.ARM64", `
-              "--quiet", "--norestart", "--nocache" -Wait
-          }
 
       - name: Configure
         shell: pwsh
@@ -220,6 +234,5 @@ jobs:
         run: cmake --build ${{ matrix.build_dir }} --config Release --parallel
 
       - name: Test
-        if: matrix.run_tests
         shell: pwsh
         run: ctest --test-dir ${{ matrix.build_dir }} -C Release --output-on-failure
